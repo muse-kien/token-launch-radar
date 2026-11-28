@@ -49,7 +49,7 @@ The suite (Node's built-in runner, no dependencies) covers the model's edge case
 
 ## Live site
 
-The same build deploys to GitHub Pages on every push to `main`: <https://muse-kien.github.io/token-launch-radar/> — the root redirects to the dashboard.
+The same build deploys to GitHub Pages on every push to `main`: <https://muse-kien.github.io/token-launch-radar/> — the root redirects to the dashboard. (Repository setting required once: **Settings → Pages → Source: GitHub Actions**.)
 
 ## Repository layout
 
