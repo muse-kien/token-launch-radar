@@ -114,6 +114,18 @@ export function parseSnapshot(text: string): Snapshot {
     if (typeof p?.slug !== 'string' || typeof p?.name !== 'string' || typeof p?.tvl_usd !== 'number') {
       throw new Error('snapshot: a protocol is missing its slug, name or tvl_usd');
     }
+    // A JSON literal like 1e999 parses to Infinity while still reading as a
+    // 'number' above; an infinite TVL would poison every score it touches.
+    if (!Number.isFinite(p.tvl_usd)) {
+      throw new Error(`snapshot: protocol ${p.slug} has a non-finite tvl_usd`);
+    }
+    // The sealed snapshot always carries these fields in shape; the defaults
+    // below only keep a malformed record from throwing deep inside the model
+    // (chains is dereferenced by score/homeChain, the rest feed null checks).
+    if (!Array.isArray(p.chains)) p.chains = [];
+    if (p.category !== null && typeof p.category !== 'string') p.category = null;
+    if (p.change_7d !== null && (typeof p.change_7d !== 'number' || !Number.isFinite(p.change_7d))) p.change_7d = null;
+    if (p.mcap_usd !== null && (typeof p.mcap_usd !== 'number' || !Number.isFinite(p.mcap_usd))) p.mcap_usd = null;
   }
   return raw;
 }

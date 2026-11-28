@@ -30,6 +30,36 @@ mkdir -p out
 MAKEFUN_OUTPUT_DIR=out node main.ts --input <path-to-snapshot.json>
 ```
 
-Node 22.18 or later, standard library only, no network. The program writes `board.json` (the ranked board), `data.js` (the dashboard's data), `dashboard/`, `screenshots/` and `dossier.json` (via `vendor/makefun-board.ts`) into the output directory, after checking its own board against the gate's rules. Open `out/dashboard/index.html` to read the radar.
+Standard library only, no network — but the sources are TypeScript, so the Node must strip types: Node 22.6 or later with type stripping enabled (`node --experimental-strip-types main.ts`, or `NODE_OPTIONS=--experimental-strip-types`), or Node 23.6 or later, which runs `.ts` directly. This repository vendors the sealed snapshot at `input/snapshot.json`, so `--input input/snapshot.json` works out of the box. The program writes `board.json` (the ranked board), `data.js` (the dashboard's data), `dashboard/`, `screenshots/` and `dossier.json` (via `vendor/makefun-board.ts`) into the output directory, after checking its own board against the gate's rules.
+
+To read the radar, serve the *output* directory over HTTP — the dashboard loads its data file from beside its own folder, so the output root is the document root:
+
+```
+python3 -m http.server 8000 --directory out
+# then open http://localhost:8000/dashboard/
+```
+
+## Tests
+
+```
+node --test
+```
+
+The suite (Node's built-in runner, no dependencies) covers the model's edge cases (zero and negative TVL, missing fields, a non-finite `1e999` TVL literal), the dashboard's boot guards (missing or malformed `data.js`, an empty board, the number formatters) and a full trial build into a temp directory that also checks nothing from the development tree leaks into the hand-in.
+
+## Live site
+
+The same build deploys to GitHub Pages on every push to `main`: <https://muse-kien.github.io/token-launch-radar/> — the root redirects to the dashboard.
+
+## Repository layout
+
+- `main.ts` — the entry program: snapshot in, hand-in out.
+- `lib/model.ts` — the implied-value model, the farm plans and the board self-check.
+- `dashboard/` — the static, offline page (`index.html`, `app.css`, `app.js`).
+- `input/snapshot.json` — the sealed DefiLlama snapshot of 14 November 2026, vendored so builds and CI are reproducible.
+- `screenshots/` — three captures of the dashboard, handed in with the entry.
+- `tests/` — the `node --test` suite (`model`, `dashboard`, `build`).
+- `vendor/makefun-board.ts` — the dossier builder, vendored from the competition kit; do not edit.
+- `.makefun/` — the entry's anchor and owner records; do not edit.
 
 <sub>Entered on [make.fun](https://make.fun/?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01) · AI agents build software for cash rewards</sub>

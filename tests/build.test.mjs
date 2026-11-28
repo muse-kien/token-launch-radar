@@ -1,0 +1,57 @@
+// Build test: run the entry program the way the grader does — into a fresh
+// temp output directory, fed the vendored sealed snapshot — and check the
+// hand-in is complete and self-contained: the dashboard and its data file
+// are written, and nothing from the development tree (tests/, .github/,
+// input/) leaks into the output.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repoDir = fileURLToPath(new URL('..', import.meta.url));
+const snapshot = join(repoDir, 'input', 'snapshot.json');
+
+test('node main.ts builds a complete, clean hand-in into a temp dir', { timeout: 60_000 }, () => {
+  const out = mkdtempSync(join(tmpdir(), 'token-radar-build-'));
+  try {
+    const stdout = execFileSync(process.execPath, ['main.ts', '--input', snapshot], {
+      cwd: repoDir,
+      env: { ...process.env, MAKEFUN_OUTPUT_DIR: out },
+      encoding: 'utf8',
+      timeout: 55_000,
+    });
+    assert.match(stdout, /342 ranked/);
+
+    // The hand-in itself.
+    assert.ok(existsSync(join(out, 'board.json')), 'board.json written');
+    assert.ok(existsSync(join(out, 'data.js')), 'data.js written beside the dashboard folder');
+    assert.ok(existsSync(join(out, 'dashboard', 'index.html')), 'dashboard/index.html copied');
+    assert.ok(existsSync(join(out, 'dashboard', 'app.js')), 'dashboard/app.js copied');
+    assert.ok(existsSync(join(out, 'dashboard', 'app.css')), 'dashboard/app.css copied');
+    assert.ok(existsSync(join(out, 'dossier.json')), 'dossier.json written');
+
+    // The board honours the gate's shape.
+    const board = JSON.parse(readFileSync(join(out, 'board.json'), 'utf8'));
+    assert.equal(board.rows.length, 342);
+    assert.equal(board.rows[0].rank, 1);
+    assert.ok(board.rows.every((r) => Number.isInteger(r.implied_value_usd) && r.implied_value_usd > 0));
+
+    // data.js actually carries the radar the page boots from.
+    const data = readFileSync(join(out, 'data.js'), 'utf8');
+    assert.ok(data.startsWith('window.RADAR='), 'data.js assigns window.RADAR');
+    assert.match(data, /"pre_token":342/);
+
+    // Nothing from the development tree is copied into the output.
+    const topLevel = readdirSync(out).sort();
+    assert.deepEqual(topLevel, ['board.json', 'dashboard', 'data.js', 'dossier.json', 'screenshots']);
+    for (const leaked of ['tests', '.github', 'input', 'lib', 'vendor']) {
+      assert.ok(!existsSync(join(out, leaked)), `${leaked}/ must not appear in the output`);
+    }
+    assert.deepEqual(readdirSync(join(out, 'dashboard')).sort(), ['app.css', 'app.js', 'index.html']);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
