@@ -200,6 +200,15 @@ table.board.compact tbody tr:hover { background: transparent; }
 .detail-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; }
 .detail-head h2 { font-family: Georgia, serif; font-size: 28px; margin: 0; }
 .detail-head .rankline { color: var(--muted); font-variant-numeric: tabular-nums; }
+.decomp {
+  background: var(--amber-bg);
+  border: 1px solid #eccfa3;
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  max-width: 62em;
+}
 .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 16px 0; }
 .dstat { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; }
 .dstat b { display: block; font-size: 19px; font-variant-numeric: tabular-nums; }

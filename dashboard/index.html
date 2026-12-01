@@ -50,7 +50,9 @@
           <th>Chains</th>
           <th class="num"><button data-sort="tvl">TVL</button></th>
           <th class="num"><button data-sort="chg">7d %</button></th>
-          <th class="num"><button data-sort="implied">Implied value</button></th>
+          <th class="num"><button data-sort="p">P(launch)</button></th>
+          <th class="num"><button data-sort="fdv">FDV if launched</button></th>
+          <th class="num"><button data-sort="implied">Expected value</button></th>
           <th></th>
         </tr>
       </thead>
@@ -59,18 +61,28 @@
     <p class="empty" id="board-empty" hidden>No protocol matches those filters. Loosen one and the board fills again.</p>
 
     <section class="model" id="model">
-      <h2>How the implied value is derived</h2>
+      <h2>How the expected value is derived — model v2</h2>
       <p>
-        For each protocol: <code>implied = 3.4 x TVL^0.85 x category prior x momentum x seasoning x breadth</code>.
-        The size curve is sub-linear on purpose — a launch does not capitalise at full TVL, and a $13B custodial
-        balance should not crush a $300M protocol that is a far likelier launch. Momentum is
-        <code>1 + 0.35 x tanh(change_7d / 12)</code>, so a one-week spike saturates instead of dominating.
-        Seasoning pays up to x1.20 for years tracked with no token recorded; an unrecorded listing date is
-        treated as 300 days and flagged in the detail view. Breadth adds 5% per doubling of the chain count.
-        The category prior is a judgement about the class, never about a named protocol: independent protocols
-        whose token would carry fees and governance sit at or above x1.00, while custodial exchange balances
-        and wrapped or staked pass-throughs of a token that already trades sit far below — there is no launch
-        of their own to price. Select any row for its full factor breakdown and farm plan.
+        Version 2 separates the two questions a launch radar asks:
+        <code>expected value = P(launch) x FDV if launched</code>, where
+        <code>FDV = anchor[category] x $100M x (effective TVL / $100M)^beta x M_econ x M_mom x M_age x M_chain</code>
+        and effective TVL is headline TVL after a per-category haircut (a risk curator's TVL is clients' money,
+        so only a quarter of it is priced). <code>P(launch) = clamp(P_category x f_entity x age hazard, 1%, 95%)</code>:
+        each class carries a base launch rate, named non-launchers (B2B service firms, issuers whose token
+        already operates, wrapped pass-throughs) carry an explicit entity penalty, and the hazard decays for
+        protocols that have run years with no token. Momentum is a winsorized asinh of the 7-day TVL change,
+        so the snapshot's wildest week (+4,448%) cannot dominate; age is an inverted U, peaking for seasoned
+        protocols and decaying after five years; the chain term averages per-chain weights (the snapshot gives
+        no per-chain TVL shares) with a small breadth bonus.
+      </p>
+      <p>
+        One honesty note on M_econ: the model has a fee/revenue blend — annualized fees priced at a category
+        multiple, winsorized against the TVL price, and geometrically blended in — but the sealed snapshot
+        carries no fee, revenue or volume fields at all, so the blend never runs on this data. What runs is
+        its documented fallback: a 0.92 data-completeness discount for the flow categories (derivatives, DEX,
+        lending and their kin) whose value is mostly fee flow the snapshot cannot see, and 1.00 elsewhere.
+        No fee number is invented anywhere on this page. Select any row for its P x FDV = EV decomposition,
+        its full factor breakdown, its farmer diagnostics and its farm plan.
       </p>
     </section>
 

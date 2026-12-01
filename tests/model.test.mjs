@@ -1,11 +1,16 @@
-// Model tests: the implied-value computation on snapshot-shaped rows and on
-// the edge cases a malformed or extreme record could produce. Every score
-// must stay finite — a NaN or Infinity implied value would poison the sort,
+// Model v2 tests: the P(launch) x FDV decomposition on snapshot-shaped rows
+// and on the edge cases a malformed or extreme record could produce, plus
+// the demotions that motivated v2, run against the real sealed snapshot.
+// Every score must stay finite — a NaN or Infinity would poison the sort,
 // the clamp in buildBoard, and the gate check downstream.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
-import { ageDays, buildRadar, categoryPrior, parseSnapshot, recordsNoToken, score } from '../lib/model.ts';
+import {
+  ageDays, buildRadar, categoryParams, econAdjustment, entityFactor, fdvFromTvl,
+  momentumMult, parseSnapshot, recordsNoToken, score,
+} from '../lib/model.ts';
 
 const AS_OF = '2026-11-14';
 
@@ -30,27 +35,51 @@ function snapshotOf(protocols, watchlist = []) {
 }
 
 function assertFiniteScore(p) {
-  const { implied, factors } = score(p, AS_OF);
-  assert.ok(Number.isFinite(implied), `implied not finite for ${JSON.stringify(p)}`);
-  assert.ok(implied > 0, 'implied must stay positive');
-  for (const [key, value] of Object.entries(factors)) {
+  const s = score(p, AS_OF);
+  assert.ok(Number.isFinite(s.ev) && s.ev > 0, `EV not finite/positive for ${JSON.stringify(p)}`);
+  assert.ok(Number.isFinite(s.fdvIfLaunched) && s.fdvIfLaunched > 0, 'FDV must stay finite and positive');
+  assert.ok(s.pLaunch >= 0.01 && s.pLaunch <= 0.95, `P(launch) ${s.pLaunch} outside its clamp`);
+  for (const [key, value] of Object.entries(s.factors)) {
     if (typeof value === 'number') assert.ok(Number.isFinite(value), `factor ${key} not finite`);
   }
-  return implied;
+  return s;
 }
 
-test('a normal snapshot-shaped row scores a finite, positive implied value', () => {
-  const implied = assertFiniteScore(protocol());
-  // 3.4 * (1.2e8)^0.85 * 1.10 * momentum * seasoning * 1 — order of $1e8.
-  assert.ok(implied > 1e7 && implied < 1e9, `implied ${implied} outside the expected band`);
+test('a normal snapshot-shaped row scores a finite, positive EV inside the clamps', () => {
+  assertFiniteScore(protocol());
 });
 
-test('zero TVL still scores finite (the size curve clamps its base at 1)', () => {
-  const implied = assertFiniteScore(protocol({ tvl_usd: 0 }));
-  assert.ok(implied >= 1, 'zero-TVL floor keeps the value at the scale constant or above');
+test('kernel checkpoint: a $100M Derivatives protocol has FDV_tvl of exactly $220M', () => {
+  // anchor 2.20 x $100M x (effective TVL $100M / $100M)^0.68 — the reference
+  // size, so the power term is 1 and the anchor is the whole answer.
+  const { effectiveTvl, fdvTvl } = fdvFromTvl('Derivatives', 100_000_000);
+  assert.equal(effectiveTvl, 100_000_000);
+  assert.ok(Math.abs(fdvTvl - 220_000_000) < 0.01, `FDV_tvl ${fdvTvl}`);
+  const s = score(protocol({ category: 'Derivatives', tvl_usd: 100_000_000 }), AS_OF);
+  assert.ok(Math.abs(s.factors.fdv_tvl - 220_000_000) < 0.01);
 });
 
-test('negative TVL cannot produce NaN from the fractional power', () => {
+test('kernel checkpoints: the category table and its default row', () => {
+  assert.deepEqual(categoryParams('Risk Curators'), { haircut: 0.25, anchor: 0.22, beta: 0.72, pCat: 0.15 });
+  assert.deepEqual(categoryParams('CEX'), { haircut: 0.1, anchor: 0.05, beta: 0.7, pCat: 0.02 });
+  assert.deepEqual(categoryParams(null), { haircut: 0.8, anchor: 0.6, beta: 0.72, pCat: 0.35 });
+  assert.deepEqual(categoryParams('No Such Category'), categoryParams(null));
+  // The effective-TVL floor: a tiny TVL is priced as $500K, never as zero.
+  assert.equal(fdvFromTvl('Dexs', 10_000).effectiveTvl, 500_000);
+});
+
+test('P(launch) clamps hold at both ends', () => {
+  // CEX base rate 0.02 with a 60+ month age hazard decays below the floor.
+  const old = score(protocol({ category: 'CEX', listed_at: '2019-01-01' }), AS_OF);
+  assert.equal(old.pLaunch, 0.01);
+  // Nothing in the table can exceed the cap, and the clamp guarantees it.
+  const young = score(protocol({ category: 'Derivatives', listed_at: '2026-10-01' }), AS_OF);
+  assert.ok(young.pLaunch <= 0.95);
+  assert.ok(Math.abs(young.pLaunch - 0.62) < 1e-9, 'a young Derivatives protocol keeps its class rate');
+});
+
+test('zero and negative TVL still score finite (the $500K effective-TVL floor)', () => {
+  assertFiniteScore(protocol({ tvl_usd: 0 }));
   assertFiniteScore(protocol({ tvl_usd: -50_000_000 }));
 });
 
@@ -58,40 +87,61 @@ test('missing and null optional fields fall back instead of poisoning the score'
   assertFiniteScore(protocol({ change_7d: null, listed_at: null, category: null, mcap_usd: null }));
   const bare = protocol();
   delete bare.change_7d;
-  // An absent change_7d is not === null, so momentum reads it as a number;
-  // the parse-time normalisation (tested below) is what protects the model.
   const snap = parseSnapshot(snapshotOf([bare]));
   assert.equal(snap.protocols[0].change_7d, null);
   assertFiniteScore(snap.protocols[0]);
 });
 
-test('a strongly negative 7-day change saturates through tanh, never below the floor', () => {
-  const crashed = assertFiniteScore(protocol({ change_7d: -95 }));
-  const { factors } = score(protocol({ change_7d: -95 }), AS_OF);
-  assert.ok(factors.momentum_mult > 0.6 && factors.momentum_mult < 0.66, `momentum ${factors.momentum_mult}`);
-  assert.ok(crashed > 0);
+test('momentum is winsorized: the snapshot extremes stay inside [0.74, 1.42]', () => {
+  assert.equal(momentumMult(null), 1);
+  assert.ok(Math.abs(momentumMult(4448.5) - 1.42) < 1e-9, 'a +4448.5% week clamps to the cap');
+  const crashed = momentumMult(-72.7);
+  assert.ok(crashed > 0.74 && crashed < 0.9, `crashed momentum ${crashed}`);
+  assert.ok(Math.abs(momentumMult(0) - 1) < 1e-12);
 });
 
-test('empty chains are safe: breadth is neutral and the farm plan still builds', () => {
-  assertFiniteScore(protocol({ chains: [] }));
-  const { factors } = score(protocol({ chains: [] }), AS_OF);
-  assert.equal(factors.breadth_mult, 1);
+test('M_econ: the no-data fallback discounts flow categories and nothing else', () => {
+  assert.equal(econAdjustment(protocol({ category: 'Dexs' }), 100e6), 0.92);
+  assert.equal(econAdjustment(protocol({ category: 'Lending' }), 100e6), 0.92);
+  assert.equal(econAdjustment(protocol({ category: 'CDP' }), 100e6), 1.0);
+  assert.equal(econAdjustment(protocol({ category: null }), 100e6), 1.0);
 });
 
-test('an unrecorded listing date is treated as 300 days, a future date as 0', () => {
+test('M_econ: with fee data the blend runs, winsorized against FDV_tvl', () => {
+  // $10M of fees in 30 days annualizes to ~$121.7M; at the 12x spot-DEX
+  // multiple that is ~$1.46B, winsorized to 6 x FDV_tvl = $600M, then
+  // blended at w = 0.65 for Dexs: M_econ = (600/100)^0.65.
+  const rich = econAdjustment(protocol({ category: 'Dexs', fees_30d: 10_000_000 }), 100e6);
+  assert.ok(Math.abs(rich - Math.pow(6, 0.65)) < 1e-9, `blend ${rich}`);
+  // Trivial fee data (annualized <= $10K) falls back to w = 0 behaviour:
+  // the documented discount, not a fabricated blend.
+  assert.equal(econAdjustment(protocol({ category: 'Dexs', fees_30d: 100 }), 100e6), 0.92);
+  assert.equal(econAdjustment(protocol({ category: 'Dexs', fees_30d: NaN }), 100e6), 0.92);
+});
+
+test('f_entity: the named non-launchers and the pass-through name rule', () => {
+  assert.equal(entityFactor(protocol({ slug: 'usdd', name: 'USDD' })), 0.04);
+  assert.equal(entityFactor(protocol({ slug: 'gauntlet', name: 'Gauntlet' })), 0.18);
+  assert.equal(entityFactor(protocol({ slug: 'steakhouse-financial', name: 'Steakhouse Financial' })), 0.18);
+  assert.equal(entityFactor(protocol({ slug: 'sentora-curator', name: 'Sentora Curator' })), 0.18);
+  assert.equal(entityFactor(protocol({ slug: 'x', name: 'Wrapped Example Token' })), 0.3);
+  assert.equal(entityFactor(protocol({ slug: 'x', name: 'Example Staking Pool' })), 0.3);
+  assert.equal(entityFactor(protocol()), 1);
+});
+
+test('empty chains are safe: the chain term takes the neutral 0.95', () => {
+  const s = assertFiniteScore(protocol({ chains: [] }));
+  assert.equal(s.factors.m_chain, 0.95);
+});
+
+test('an unrecorded listing date is treated as 12 months, a future date as 0', () => {
   assert.equal(ageDays(AS_OF, null), null);
   assert.equal(ageDays(AS_OF, 'not-a-date'), null);
   assert.equal(ageDays(AS_OF, '2027-01-01'), 0);
   const { factors } = score(protocol({ listed_at: null }), AS_OF);
-  assert.equal(factors.age_days, 300);
+  assert.equal(factors.age_months, 12);
   assert.equal(factors.age_recorded, false);
-});
-
-test('category priors: unknown and null categories take the default, named ones their prior', () => {
-  assert.equal(categoryPrior(null), 0.8);
-  assert.equal(categoryPrior('No Such Category'), 0.8);
-  assert.equal(categoryPrior('CEX'), 0.03);
-  assert.equal(categoryPrior('Dexs'), 1.15);
+  assert.equal(factors.f_age_hazard, 1);
 });
 
 test('recordsNoToken requires both token fields to be null', () => {
@@ -136,4 +186,48 @@ test('buildRadar ranks a small synthetic field with ordered, clamped values', ()
   assert.equal(radar.rows.find((r) => r.slug === 'mid').watchlist, true);
   assert.equal(radar.live.length, 1);
   assert.equal(radar.counts.protocols, 4);
+});
+
+// --- the real snapshot: the demotions v2 exists to make -------------------
+
+const REAL = parseSnapshot(readFileSync(new URL('../input/snapshot.json', import.meta.url), 'utf8'));
+const BOARD = buildRadar(REAL);
+
+test('the real board holds all 342 pre-token rows and all 40 watchlist slugs', () => {
+  assert.equal(BOARD.rows.length, 342);
+  assert.equal(BOARD.rows.filter((r) => r.watchlist).length, 40);
+  for (const slug of REAL.watchlist) {
+    assert.ok(BOARD.rows.some((r) => r.slug === slug), `watchlist slug ${slug} on the board`);
+  }
+});
+
+test('demotions: USDD is worth under $5M of EV and nowhere near the top', () => {
+  const usdd = BOARD.rows.find((r) => r.slug === 'usdd');
+  assert.ok(usdd, 'USDD is on the board — rows are never deleted');
+  assert.ok(usdd.implied_value_usd < 5_000_000, `USDD EV ${usdd.implied_value_usd}`);
+  assert.ok(usdd.rank > 50, `USDD rank ${usdd.rank}`);
+  assert.ok(Math.abs(usdd.p_launch - 0.016) < 1e-9, 'P = 0.40 class rate x 0.04 entity penalty');
+});
+
+test('demotions: no Risk Curators row in the top 5, the named three outside the top 20', () => {
+  assert.ok(BOARD.rows.slice(0, 5).every((r) => r.category !== 'Risk Curators'));
+  for (const slug of ['sentora-curator', 'gauntlet', 'steakhouse-financial']) {
+    const row = BOARD.rows.find((r) => r.slug === slug);
+    assert.ok(row && row.rank > 20, `${slug} rank ${row && row.rank}`);
+    assert.ok(Math.abs(row.p_launch - 0.027) < 1e-9, 'P = 0.15 class rate x 0.18 entity penalty');
+  }
+});
+
+test('every real row satisfies the v2 invariants and the farm-plan gate', () => {
+  for (const row of BOARD.rows) {
+    assert.ok(Number.isInteger(row.implied_value_usd) && row.implied_value_usd > 0, row.slug);
+    assert.ok(row.p_launch >= 0.01 && row.p_launch <= 0.95, `${row.slug} P ${row.p_launch}`);
+    assert.ok(row.fdv_if_launched_usd >= row.implied_value_usd, `${row.slug} FDV below EV`);
+    assert.ok(Number.isFinite(row.fdv_if_launched_usd) && Number.isFinite(row.effective_tvl_usd), row.slug);
+    assert.ok(row.farm_steps.length >= 3 && row.farm_steps.length <= 12, row.slug);
+    for (const step of row.farm_steps) {
+      const len = step.trim().length;
+      assert.ok(len >= 20 && len <= 600, `${row.slug} step of ${len} chars`);
+    }
+  }
 });

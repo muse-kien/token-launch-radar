@@ -61,7 +61,16 @@ function row(overrides = {}) {
     chains: ['Ethereum'],
     listed_at: '2024-06-01',
     watchlist: true,
-    factors: { base: 25_000_000, category_mult: 1.1, momentum_mult: 1.09, age_mult: 1.14, breadth_mult: 1, age_days: 531, age_recorded: true },
+    p_launch: 0.5,
+    fdv_if_launched_usd: 246_913_578,
+    effective_tvl_usd: 120_000_000,
+    est_airdrop_pool_usd: 7_407_407,
+    farmer_yield_bps: 617,
+    sybil_tier: 'Low',
+    factors: {
+      fdv_tvl: 60_000_000, m_econ: 0.92, m_mom: 1.05, m_age: 1.1, m_chain: 1.05,
+      p_cat: 0.5, f_entity: 1, f_age_hazard: 1, age_months: 17.5, age_recorded: true,
+    },
     why: ['because'],
     farm_steps: ['step one, long enough'],
     ...overrides,
@@ -163,7 +172,7 @@ test('a normal board renders rows, stats and the set-aside list', () => {
   assert.match(body, /Example/);
   assert.match(body, /Second &lt;Protocol&gt;/, 'protocol names are escaped in the board');
   assert.ok(!body.includes('<Protocol>'), 'no raw markup from data reaches the page');
-  assert.match(elements.get('stats').innerHTML, /top implied value: Example/);
+  assert.match(elements.get('stats').innerHTML, /top expected value: Example/);
   assert.match(elements.get('live-body').innerHTML, /Live One/);
   assert.equal(elements.get('row-count').textContent, '2 of 2 protocols');
 });

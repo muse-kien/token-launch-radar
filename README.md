@@ -3,34 +3,57 @@
 [![rank](https://make.fun/badge/token-radar-01/muse-kien/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/muse-kien/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-A token launch radar over the sealed DefiLlama snapshot of 14 November 2026. Of the snapshot's 758 protocols, 342 record no token (both their CoinGecko id and ticker are null). This program ranks all 342 — the house's 40-protocol watchlist included, as a floor and not a ceiling — by an implied value: what a token would plausibly be worth if the protocol issued one at the record it has today. It is the entry's own model output, not a price prediction, and "records no token" is DefiLlama's record, not proof that none exists.
+A token launch radar over the sealed DefiLlama snapshot of 14 November 2026. Of the snapshot's 758 protocols, 342 record no token (both their CoinGecko id and ticker are null). This program ranks all 342 — the house's 40-protocol watchlist included, as a floor and not a ceiling, and no row is ever deleted — by an expected value: the probability that the protocol launches a token of its own, times what that token would plausibly be worth if it did. It is the entry's own model output (version 2), not a price prediction, and "records no token" is DefiLlama's record, not proof that none exists.
 
-## The model
+## The model (v2)
 
-Every figure comes from the snapshot's own fields — nothing is hardcoded per protocol:
+Version 1 multiplied TVL by a category prior and implicitly set P(launch) = 1.0 for everything. Its top 5 was Sentora Curator, Steakhouse Financial, Gauntlet (three B2B risk curators), Veda and USDD — protocols whose TVL is other people's money under management, or an issuer whose token already operates in everything but the snapshot's record. Version 2 separates the two questions a launch radar actually asks:
 
 ```
-implied = 3.4 x TVL^0.85 x category prior x momentum x seasoning x breadth
+implied_value_usd = max(1, round(P_launch x FDV_if_launched))
+
+FDV_if_launched = FDV_tvl x M_econ x M_mom x M_age x M_chain
+FDV_tvl         = anchor[cat] x $100M x (effective_TVL / $100M) ^ beta[cat]
+effective_TVL   = max(TVL x haircut[cat], $500K)
+P_launch        = clamp(P_cat x f_entity x f_age_hazard, 0.01, 0.95)
 ```
 
-- **Size curve** — `3.4 x TVL^0.85`. Sub-linear on purpose: a launch does not capitalise at full TVL, and a $13B custodial balance should not crush a $300M protocol that is a far likelier launch.
-- **Category prior** — one multiplier per DefiLlama category, a judgement about the class, never about a named protocol. Independent protocols whose token would carry fees and governance (Risk Curators x1.20, Dexs x1.15, Lending x1.10) sit at or above par; custodial exchange balances (CEX x0.03) and wrapped or staked pass-throughs of a token that already trades (Canonical Bridge x0.045, Liquid Staking x0.07) sit far below, because there is no launch of their own to price — the same distinction the watchlist rule itself draws.
-- **Momentum** — `1 + 0.35 x tanh(change_7d / 12)`, so a one-week spike saturates instead of dominating. Unreported change is neutral, never guessed.
-- **Seasoning** — up to x1.20 for years tracked with no token recorded: the longer the backlog, the more a launch is overdue. An unrecorded listing date is treated as 300 days and flagged as such.
-- **Breadth** — 5% per doubling of the chain count.
+- **The category kernel** — one row per DefiLlama category (41 in the field; anything unlisted, and a null category, uses the default row of haircut 0.80 / anchor 0.60 / beta 0.72 / P 0.35). The *haircut* prices only the protocol's own fee-bearing base: a risk curator's TVL is clients' money, so Risk Curators haircut to 0.25 with anchor 0.22 and a base launch rate of 0.15; a CEX row is a custodial balance (0.10 / 0.05 / 0.02). At the other end, Derivatives (1.00 / 2.20 / 0.68 / 0.62) and Dexs (1.00 / 1.05 / 0.70 / 0.48) are priced as the independent, fee-owning launch candidates they are. Calibration checkpoints for the default kernel row — FDV-from-TVL at headline TVL of $5M / $25M / $100M / $500M / $2B is $5.9M / $18.8M / $51.1M / $162.8M / $441.7M, an FDV/TVL of 1.18 / 0.75 / 0.51 / 0.33 / 0.22: sub-linear everywhere, so scale is rewarded but never capitalised one-for-one. (For Derivatives the same checkpoints are $28.7M / $85.7M / $220.0M / $657.2M / $1,687.0M.)
+- **M_econ** — a fee/revenue blend, and the model's honest limit. The code annualizes fees where a record carries them, prices them at a category multiple (18x derivatives, 15x lending, 12x spot DEX/bridge, 10x else), winsorizes the result into [0.35x, 6x] of FDV_tvl and geometric-blends it in (w = 0.65 derivatives/DEX, 0.45 lending, 0.30 yield/staking/CDP). **The sealed snapshot carries no fee, revenue or volume fields at all, so the blend never runs on this data** — what runs is its documented fallback: a 0.92 data-completeness discount for the flow categories (Derivatives, Interest Rate Derivatives, Dexs, Lending, OTC Marketplace, Prediction Market) whose value is mostly fee flow the snapshot cannot see, and 1.00 elsewhere. No fee number is invented anywhere.
+- **M_mom** — winsorized momentum from the 7-day TVL change (the snapshot has no 30-day field): the raw move, in per-cent units, is clamped to [-40%, +150%] and passed through asinh, landing in [0.74, 1.42]. The snapshot's wildest week (+4,448.5%) is worth the same as +150%; the median protocol's -6.8% week costs it about 3%.
+- **M_age** — an inverted U on FDV: a two-month ramp (0.55 to 1.00), a gentle hump to two years, then decay to 0.40 past five years — a protocol silent for five years is telling the market something. An unrecorded listing date (24 rows) is treated as 12 months and flagged as such.
+- **M_chain** — per-chain weights (Base/Hyperliquid/Monad class 1.22; Ethereum/Solana class 1.05; the older L2s 0.92; Tron/Binance class 0.60; unmapped 0.95), averaged simply over the protocol's chains — the snapshot lists chain names with no TVL shares, so no weighted average is pretended — times a breadth bonus of 4% per extra chain, capped at three.
+- **P_launch** — the category's base rate, times an *entity factor*, times an age hazard `exp(-max(0, months-30)/36)`. The entity factor is the model's only named judgement, and it is documented in the code as editorial: USDD x0.04 (its token already operates; the snapshot's record lags reality), Gauntlet / Steakhouse Financial / Sentora / Chaos Labs x0.18 (B2B service firms that sell to token issuers rather than issuing), and any protocol whose name is literally a wrapped/staked pass-through x0.30 by rule.
 
-Each row of the dashboard shows its own factor breakdown and a plain-language "why this rank" generated from these numbers, plus a farm plan of 5–8 concrete steps built from the protocol's category playbook and its own figures: the cheapest chain it runs on and what gas there costs, a working-capital tier scaled to its size, its momentum and its age. The 416 protocols whose token already trades are set aside in a separate control list, never ranked.
+### What changed versus v1 — the demotions, with the real numbers
 
-The dashboard is a static, fully offline page (warm paper, deep teal, amber watchlist marks): a sortable board (rank, TVL, 7-day change, implied value), filters by category, chain, watchlist-only and search, and a detail view per protocol.
+| Protocol | v1 | v2 rank | P(launch) | FDV if launched | Expected value |
+|---|---|---|---|---|---|
+| USDD | top 5 | **172** | 1.6% | $230,098,790 | $3,681,581 |
+| Sentora Curator | #1 | **181** | 2.7% | $122,834,193 | $3,316,523 |
+| Steakhouse Financial | top 5 | **190** | 2.7% | $114,336,769 | $3,087,093 |
+| Gauntlet | top 5 | **221** | 2.7% | $75,862,197 | $2,048,279 |
+
+No Risk Curators row reaches the top 20. Veda, the fifth member of v1's top 5, is an Onchain Capital Allocator with no entity penalty: it lands at #19 on a 30.0% launch probability and a $186.7M FDV — demoted by its class haircut (0.50) and anchor, not by name. The v2 top of the board is led by Coinbase Bridge and WBTC (both Bridge class, P 40.0%, FDV ~$1.99B, EV ~$794.5M), then USDT0, Binance Bitcoin and CCIP; the first independent trading venue is Extended Perps (Derivatives, P 62.0%, #7). The full top 10 with P, FDV and EV is reproducible by running the program — the dashboard shows the same decomposition per row.
+
+### Methodology limits
+
+The model prices only what the snapshot records: TVL, a 7-day change, a listing date, categories and chain names. It has no fee, revenue or volume data (see M_econ above), no per-chain TVL shares, and no knowledge of unannounced token plans; the entity penalties are editorial judgements, stated in the open, not measurements. "Records no token" is DefiLlama's record as of 14 November 2026 and can lag reality in both directions — USDD is the standing example.
+
+## Farm plans and farmer diagnostics
+
+Each row carries a 7-step practitioner playbook for its category archetype (perp, CLMM, lending, CDP, vault/staking, curator-depositor, RWA, bridge/chain, custodial account, pass-through, fallback): a parameter strip with the row's own P(launch), FDV, expected value, capital floor band, home chain and gas; core moves with hard numbers (health factor at or above 1.70, 50-60% LTV, the 85-90% utilisation kink, ±15% CLMM ranges, post-only maker orders inside 5-15 bps, a 1.5-2.5% monthly fee-burn cap); anti-sybil hygiene (a wallet aged 90+ days, non-round funding direct from an exchange, 30-60+ days of continuous activity, no cross-wallet transfer graph); the archetype's named negative-EV traps; and a cadence with an exit trigger (TVL tripling without fee growth compresses implied yield below ~8% — unwind 30/40/30 over 14-21 days, keeping a residual through TGE). The dashboard's detail view also shows farmer diagnostics per row: the estimated airdrop pool (a class share of expected value — 8% derivatives/DEX, 6% lending, 3% curator classes, 6% default), the implied farmer yield in basis points over effective TVL, and a sybil-resistance tier from a documented heuristic (DEX/bridge classes under $25M effective TVL are cheap to multi-wallet: High risk; lending/derivatives at $100M+: Low; else Med).
+
+The dashboard is a static, fully offline page (warm paper, deep teal, amber watchlist marks): a sortable board (rank, TVL, 7-day change, P(launch), FDV if launched, expected value), filters by category, chain, watchlist-only and search, and a detail view per protocol with the full P x FDV = EV decomposition and factor breakdown. The 416 protocols whose token already trades are set aside in a separate control list, never ranked.
 
 ## Run it
 
 ```
-mkdir -p out
-MAKEFUN_OUTPUT_DIR=out node main.ts --input <path-to-snapshot.json>
+npm start        # node main.ts --input input/snapshot.json
+npm test         # the full suite, Node's built-in runner, no dependencies
 ```
 
-Standard library only, no network — but the sources are TypeScript, so the Node must strip types: Node 22.6 or later with type stripping enabled (`node --experimental-strip-types main.ts`, or `NODE_OPTIONS=--experimental-strip-types`), or Node 23.6 or later, which runs `.ts` directly. This repository vendors the sealed snapshot at `input/snapshot.json`, so `--input input/snapshot.json` works out of the box. The program writes `board.json` (the ranked board), `data.js` (the dashboard's data), `dashboard/`, `screenshots/` and `dossier.json` (via `vendor/makefun-board.ts`) into the output directory, after checking its own board against the gate's rules.
+`main.ts` resolves its input in order: the `--input` argument (a file, or a directory holding `snapshot.json`), then `/input/snapshot.json`, then the snapshot vendored in this repository at `input/snapshot.json` (resolved from the program's own URL, so it works from any working directory); the resolved path is written to stderr. Standard library only, no network — but the sources are TypeScript, so the Node must strip types: Node 22.18 or later (engines in `package.json`), which runs `.ts` directly. The program writes `board.json` (the ranked board), `data.js` (the dashboard's data), `dashboard/`, `screenshots/` and `dossier.json` (via `vendor/makefun-board.ts`) into the output directory (`MAKEFUN_OUTPUT_DIR`, default `/output`), after checking its own board against the gate's rules — in v2 including finite-value checks, the P(launch) range, and FDV covering expected value on every row.
 
 To read the radar, serve the *output* directory over HTTP — the dashboard loads its data file from beside its own folder, so the output root is the document root:
 
@@ -42,10 +65,10 @@ python3 -m http.server 8000 --directory out
 ## Tests
 
 ```
-node --test
+npm test
 ```
 
-The suite (Node's built-in runner, no dependencies) covers the model's edge cases (zero and negative TVL, missing fields, a non-finite `1e999` TVL literal), the dashboard's boot guards (missing or malformed `data.js`, an empty board, the number formatters) and a full trial build into a temp directory that also checks nothing from the development tree leaks into the hand-in.
+The suite covers the v2 kernel (the $100M Derivatives checkpoint: FDV-from-TVL of exactly $220M; the P(launch) clamps at both ends; the winsorized momentum caps; the M_econ blend and its no-data fallback; the entity penalties), the demotions on the real snapshot (USDD under $5M of EV and outside the top 50; no Risk Curators row in the top 5; Sentora, Gauntlet and Steakhouse all outside the top 20), the per-row invariants across all 342 rows, the dashboard's boot guards and formatters, a full trial build, and end-to-end determinism: two runs on the sealed snapshot produce byte-identical `board.json`, `data.js` and `dossier.json`, and a third run with no `--input` succeeds on the repository fallback alone.
 
 ## Live site
 
@@ -54,11 +77,11 @@ The same build deploys to GitHub Pages on every push to `main`: <https://muse-ki
 ## Repository layout
 
 - `main.ts` — the entry program: snapshot in, hand-in out.
-- `lib/model.ts` — the implied-value model, the farm plans and the board self-check.
+- `lib/model.ts` — the v2 model (kernel, multipliers, launch probability), the farm playbooks and the board self-check.
 - `dashboard/` — the static, offline page (`index.html`, `app.css`, `app.js`).
 - `input/snapshot.json` — the sealed DefiLlama snapshot of 14 November 2026, vendored so builds and CI are reproducible.
 - `screenshots/` — three captures of the dashboard, handed in with the entry.
-- `tests/` — the `node --test` suite (`model`, `dashboard`, `build`).
+- `tests/` — the `node --test` suite (`model`, `dashboard`, `build`, `determinism`).
 - `vendor/makefun-board.ts` — the dossier builder, vendored from the competition kit; do not edit.
 - `.makefun/` — the entry's anchor and owner records; do not edit.
 

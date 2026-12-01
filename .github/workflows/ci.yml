@@ -14,25 +14,21 @@ jobs:
         with:
           node-version: 22
 
-      # Node 22 runs the .ts sources only with type stripping enabled
-      # (unflagged from Node 23.6); the flag covers the whole suite.
       - name: Syntax-check the JavaScript
         run: |
           node --check dashboard/app.js
           for f in tests/*.mjs; do node --check "$f"; done
 
+      # Node >= 22.18 strips types by default, so npm test runs the
+      # TypeScript sources with no flags and no build step.
       - name: Run the test suite
-        run: node --test
-        env:
-          NODE_OPTIONS: --experimental-strip-types
+        run: npm test
 
       - name: Trial build into a temp dir
         run: |
           out="$(mktemp -d)"
-          MAKEFUN_OUTPUT_DIR="$out" node main.ts --input input/snapshot.json
+          MAKEFUN_OUTPUT_DIR="$out" npm start
           test -f "$out/board.json"
           test -f "$out/data.js"
           test -f "$out/dashboard/index.html"
           test -f "$out/dossier.json"
-        env:
-          NODE_OPTIONS: --experimental-strip-types

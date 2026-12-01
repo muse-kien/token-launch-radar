@@ -80,7 +80,7 @@
       [String(R.counts.protocols), 'protocols in the snapshot'],
       [String(R.counts.pre_token), 'record no token — ranked here'],
       [String(wl) + ' / ' + R.counts.watchlist, 'watchlist protocols covered'],
-      [compact(top.implied_value_usd), 'top implied value: ' + top.name],
+      [compact(top.implied_value_usd), 'top expected value: ' + top.name],
     ];
     el('stats').innerHTML = items.map(function (it) {
       return '<div class="stat"><b>' + esc(it[0]) + '</b><span>' + esc(it[1]) + '</span></div>';
@@ -116,6 +116,8 @@
       rank: function (r) { return r.rank; },
       tvl: function (r) { return r.tvl_usd; },
       chg: function (r) { return r.change_7d === null ? -Infinity : r.change_7d; },
+      p: function (r) { return r.p_launch; },
+      fdv: function (r) { return r.fdv_if_launched_usd; },
       implied: function (r) { return r.implied_value_usd; },
     }[key];
     out.sort(function (a, b) { return (val(a) - val(b)) * dir || a.rank - b.rank; });
@@ -138,6 +140,8 @@
         '<td class="chains">' + esc(chains) + '</td>' +
         '<td class="num">' + compact(r.tvl_usd) + '</td>' +
         '<td class="num">' + pct(r.change_7d) + '</td>' +
+        '<td class="num">' + (finite(r.p_launch) ? (r.p_launch * 100).toFixed(1) + '%' : '—') + '</td>' +
+        '<td class="num">' + compact(r.fdv_if_launched_usd) + '</td>' +
         '<td class="num implied">' + compact(r.implied_value_usd) + '</td>' +
         '<td>' + (r.watchlist ? '<span class="wl">Watchlist</span>' : '') + '</td></tr>';
     }).join('');
@@ -164,18 +168,32 @@
       (note ? '<p class="note" style="margin:0 0 10px;color:var(--muted);font-size:13px">' + esc(note) + '</p>' : '');
   }
 
+  function valueRow(label, text, note) {
+    return '<div class="factor"><span>' + esc(label) + '</span><span></span>' +
+      '<span class="val">' + esc(text) + '</span></div>' +
+      (note ? '<p class="note" style="margin:0 0 10px;color:var(--muted);font-size:13px">' + esc(note) + '</p>' : '');
+  }
+
   function renderDetail(r) {
     var f = r.factors;
     var age = f.age_recorded
-      ? f.age_days + ' days (tracked since ' + r.listed_at + ')'
-      : 'unrecorded — treated as 300 days';
+      ? f.age_months.toFixed(1) + ' months (tracked since ' + r.listed_at + ')'
+      : 'unrecorded — treated as 12 months';
     var stats = [
-      [full(r.implied_value_usd), 'implied value (model)'],
+      [full(r.implied_value_usd), 'expected value (model v2)'],
+      [(r.p_launch * 100).toFixed(1) + '%', 'P(launch)'],
+      [full(r.fdv_if_launched_usd), 'FDV if launched'],
       [compact(r.tvl_usd), 'total value locked'],
+      [compact(r.effective_tvl_usd), 'effective TVL after haircut'],
       [r.change_7d === null ? 'n/a' : (r.change_7d >= 0 ? '+' : '') + r.change_7d.toFixed(1) + '%', 'TVL change, 7 days'],
       [String(r.rank) + ' of ' + rows.length, 'rank on this board'],
       [age, 'time with no token recorded'],
       [r.watchlist ? 'Yes — above the $50M floor' : 'No — found below the floor', 'on the house watchlist'],
+    ];
+    var farmer = [
+      [full(r.est_airdrop_pool_usd), 'estimated airdrop pool'],
+      [r.farmer_yield_bps + ' bps', 'implied farmer yield'],
+      [r.sybil_tier, 'sybil resistance tier'],
     ];
     el('detail-view').innerHTML =
       '<button class="back" id="back">&larr; Back to the board</button>' +
@@ -186,14 +204,22 @@
         return '<div class="dstat"><b>' + esc(s[0]) + '</b><span>' + esc(s[1]) + '</span></div>';
       }).join('') + '</div>' +
       '<p>Chains: ' + esc(r.chains.join(', ')) + '</p>' +
+      '<p class="decomp">P(launch) ' + (r.p_launch * 100).toFixed(1) + '% &times; FDV if launched ' +
+      esc(full(r.fdv_if_launched_usd)) + ' = expected value ' + esc(full(r.implied_value_usd)) + '</p>' +
       '<div class="detail-cols"><div>' +
       '<h3>Why this rank</h3><ul class="why">' + r.why.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul>' +
       '<h3>The factors</h3>' +
-      factorRow('Size base', 1, 'Base from the size curve: ' + full(Math.round(f.base)) + ' before multipliers.') +
-      factorRow('Category prior', f.category_mult) +
-      factorRow('Momentum (7d)', f.momentum_mult) +
-      factorRow('Seasoning (age)', f.age_mult) +
-      factorRow('Chain breadth', f.breadth_mult) +
+      valueRow('FDV from TVL', full(Math.round(f.fdv_tvl)), 'The category kernel on effective TVL, before multipliers.') +
+      factorRow('Economics (fees)', f.m_econ, 'Fee blend when fee data exists; on this snapshot, the documented no-data fallback.') +
+      factorRow('Momentum (7d)', f.m_mom) +
+      factorRow('Age (inverted U)', f.m_age) +
+      factorRow('Chain quality', f.m_chain) +
+      valueRow('Category launch rate', (f.p_cat * 100).toFixed(1) + '%', 'The class base rate inside P(launch).') +
+      factorRow('Entity penalty', f.f_entity, 'Editorial non-launcher penalty; x1.00 for ordinary protocols.') +
+      factorRow('Age hazard', f.f_age_hazard) +
+      '<h3>Farmer diagnostics</h3><div class="detail-grid">' + farmer.map(function (s) {
+        return '<div class="dstat"><b>' + esc(s[0]) + '</b><span>' + esc(s[1]) + '</span></div>';
+      }).join('') + '</div>' +
       '</div><div>' +
       '<h3>How to farm it</h3><ol class="steps">' + r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>' +
       '</div></div>';

@@ -34,9 +34,26 @@ function fail(message: string): never {
 }
 
 // --- locate the snapshot -------------------------------------------------
-const inputArg = option('input', '/input/snapshot.json');
-const inputPath = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
-if (!existsSync(inputPath)) fail(`no snapshot at ${inputPath} (pass --input <file|directory>)`);
+// Resolution order: an explicit --input (a file, or a directory holding
+// snapshot.json) wins; then the grader's sealed /input/snapshot.json; then
+// the snapshot vendored in this repository, resolved from this file's own
+// URL so the fallback works from any working directory. The resolved path
+// is written to stderr so a run's provenance is never in doubt.
+function resolveInput(): string {
+  const arg = option('input', '');
+  if (arg !== '') {
+    const path = arg.endsWith('.json') ? arg : join(arg, 'snapshot.json');
+    if (!existsSync(path)) fail(`no snapshot at ${path} (pass --input <file|directory>)`);
+    return path;
+  }
+  if (existsSync('/input/snapshot.json')) return '/input/snapshot.json';
+  const local = join(repoDir, 'input', 'snapshot.json');
+  if (existsSync(local)) return local;
+  fail('no snapshot at /input/snapshot.json (pass --input <file|directory>)');
+}
+
+const inputPath = resolveInput();
+process.stderr.write(`token launch radar: reading snapshot from ${inputPath}\n`);
 const snapshot = parseSnapshot(readFileSync(inputPath, 'utf8'));
 
 // --- run the model, and refuse a board the gate would refuse -------------
@@ -94,10 +111,22 @@ const dossier = buildDossier(outDir, {
 });
 writeFileSync(join(outDir, 'dossier.json'), dossier);
 
+/** Thousands separators, spelled out: no locale-dependent formatting in any output path. */
+function grouped(n: number): string {
+  const digits = String(Math.round(Math.abs(n)));
+  let out = '';
+  for (let i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 === 0) out += ',';
+    out += digits[i];
+  }
+  return (n < 0 ? '-$' : '$') + out;
+}
+
 const top = radar.rows[0];
 process.stdout.write(
-  `token launch radar: ${snapshot.protocols.length} protocols read, ${radar.counts.live} already have a token, ` +
+  `token launch radar (model v2): ${snapshot.protocols.length} protocols read, ${radar.counts.live} already have a token, ` +
     `${radar.rows.length} ranked (all ${snapshot.watchlist.length} watchlist protocols covered)\n` +
-    `token launch radar: #1 is ${top.name} at $${top.implied_value_usd.toLocaleString('en-US')} implied; ` +
+    `token launch radar (model v2): #1 is ${top.name} at ${grouped(top.implied_value_usd)} expected value ` +
+    `(P(launch) ${(top.p_launch * 100).toFixed(1)}%, FDV if launched ${grouped(top.fdv_if_launched_usd)}); ` +
     `board.json, data.js, dashboard/ (${pageFiles.length} files), screenshots/ (${shots.length}) and dossier.json written to ${outDir}\n`,
 );
