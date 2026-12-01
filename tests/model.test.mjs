@@ -11,6 +11,7 @@ import {
   ageDays, buildRadar, categoryParams, econAdjustment, entityFactor, fdvFromTvl,
   isBridgedWrappedAsset, momentumMult, parseSnapshot, recordsNoToken, score,
 } from '../lib/model.ts';
+import { resolveSnapshot, SKIP_NO_SNAPSHOT } from './snapshot.mjs';
 
 const AS_OF = '2026-11-14';
 
@@ -189,11 +190,16 @@ test('buildRadar ranks a small synthetic field with ordered, clamped values', ()
 });
 
 // --- the real snapshot: the demotions v2 exists to make -------------------
+// The sealed snapshot is not vendored in this repo (see snapshot.mjs), so
+// it is loaded only when the resolver finds one; every real-snapshot test
+// below skips with a clear message when none is available.
 
-const REAL = parseSnapshot(readFileSync(new URL('../input/snapshot.json', import.meta.url), 'utf8'));
-const BOARD = buildRadar(REAL);
+const SNAPSHOT_PATH = resolveSnapshot();
+const REAL = SNAPSHOT_PATH === null ? null : parseSnapshot(readFileSync(SNAPSHOT_PATH, 'utf8'));
+const BOARD = REAL === null ? null : buildRadar(REAL);
+const NEEDS_SNAPSHOT = { skip: SNAPSHOT_PATH === null ? SKIP_NO_SNAPSHOT : false };
 
-test('the real board holds all 342 pre-token rows and all 40 watchlist slugs', () => {
+test('the real board holds all 342 pre-token rows and all 40 watchlist slugs', NEEDS_SNAPSHOT, () => {
   assert.equal(BOARD.rows.length, 342);
   assert.equal(BOARD.rows.filter((r) => r.watchlist).length, 40);
   for (const slug of REAL.watchlist) {
@@ -201,7 +207,7 @@ test('the real board holds all 342 pre-token rows and all 40 watchlist slugs', (
   }
 });
 
-test('demotions: USDD is worth under $5M of EV and nowhere near the top', () => {
+test('demotions: USDD is worth under $5M of EV and nowhere near the top', NEEDS_SNAPSHOT, () => {
   const usdd = BOARD.rows.find((r) => r.slug === 'usdd');
   assert.ok(usdd, 'USDD is on the board — rows are never deleted');
   assert.ok(usdd.implied_value_usd < 5_000_000, `USDD EV ${usdd.implied_value_usd}`);
@@ -209,7 +215,7 @@ test('demotions: USDD is worth under $5M of EV and nowhere near the top', () => 
   assert.ok(Math.abs(usdd.p_launch - 0.016) < 1e-9, 'P = 0.40 class rate x 0.04 entity penalty');
 });
 
-test('demotions: no Risk Curators row in the top 5, the named three outside the top 20', () => {
+test('demotions: no Risk Curators row in the top 5, the named three outside the top 20', NEEDS_SNAPSHOT, () => {
   assert.ok(BOARD.rows.slice(0, 5).every((r) => r.category !== 'Risk Curators'));
   for (const slug of ['sentora-curator', 'gauntlet', 'steakhouse-financial']) {
     const row = BOARD.rows.find((r) => r.slug === slug);
@@ -239,7 +245,7 @@ test('f_entity v2.1: the bridged/wrapped-asset rule and its exemptions', () => {
   assert.equal(entityFactor(protocol({ slug: 'gmx-solana', name: 'GMX Solana', category: 'Derivatives' })), 0.12);
 });
 
-test('demotions v2.1: the wrapped-asset bridges leave the podium', () => {
+test('demotions v2.1: the wrapped-asset bridges leave the podium', NEEDS_SNAPSHOT, () => {
   for (const slug of ['wbtc', 'coinbase-bridge', 'binance-bitcoin', 'usdt0']) {
     const row = BOARD.rows.find((r) => r.slug === slug);
     assert.ok(row, `${slug} is on the board — rows are never deleted`);
@@ -254,7 +260,7 @@ test('demotions v2.1: the wrapped-asset bridges leave the podium', () => {
   }
 });
 
-test('demotions v2.1: parent-token sub-products fall out of contention', () => {
+test('demotions v2.1: parent-token sub-products fall out of contention', NEEDS_SNAPSHOT, () => {
   for (const slug of ['ccip', 'aster-bridge']) {
     const row = BOARD.rows.find((r) => r.slug === slug);
     assert.ok(row, `${slug} is on the board`);
@@ -265,7 +271,7 @@ test('demotions v2.1: parent-token sub-products fall out of contention', () => {
   assert.ok(gmx && gmx.factors.f_entity === 0.12, 'gmx-solana carries the x0.12 override');
 });
 
-test('demotions v2.1: no wrapped-asset-rule protocol appears in the top 10', () => {
+test('demotions v2.1: no wrapped-asset-rule protocol appears in the top 10', NEEDS_SNAPSHOT, () => {
   const bySlug = new Map(REAL.protocols.map((p) => [p.slug, p]));
   for (const row of BOARD.rows.slice(0, 10)) {
     assert.equal(isBridgedWrappedAsset(bySlug.get(row.slug)), false, `${row.slug} at #${row.rank}`);
@@ -298,7 +304,7 @@ test('f_entity v2.2: the three new named overrides', () => {
   assert.equal(entityFactor(protocol({ slug: 'rocketswap-anubis-v2', name: 'RocketSwap Anubis V2', category: 'Dexs' })), 0.12);
 });
 
-test('demotions v2.2: the named entities and the bridge haircut reshape the top', () => {
+test('demotions v2.2: the named entities and the bridge haircut reshape the top', NEEDS_SNAPSHOT, () => {
   const dtao = BOARD.rows.find((r) => r.slug === 'bittensor-dtao');
   assert.ok(dtao, 'bittensor-dtao is on the board — rows are never deleted');
   assert.equal(dtao.factors.f_entity, 0.12, 'bittensor-dtao f_entity');
@@ -332,7 +338,7 @@ test('demotions v2.2: the named entities and the bridge haircut reshape the top'
   );
 });
 
-test('every real row satisfies the v2 invariants and the farm-plan gate', () => {
+test('every real row satisfies the v2 invariants and the farm-plan gate', NEEDS_SNAPSHOT, () => {
   for (const row of BOARD.rows) {
     assert.ok(Number.isInteger(row.implied_value_usd) && row.implied_value_usd > 0, row.slug);
     assert.ok(row.p_launch >= 0.01 && row.p_launch <= 0.95, `${row.slug} P ${row.p_launch}`);

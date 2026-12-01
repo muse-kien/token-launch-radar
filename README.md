@@ -80,6 +80,8 @@ npm test         # the full suite, Node's built-in runner, no dependencies
 
 `main.ts` resolves its input in order: the `--input` argument (a file, or a directory holding `snapshot.json`), then `/input/snapshot.json`, then the snapshot vendored in this repository at `input/snapshot.json` (resolved from the program's own URL, so it works from any working directory); the resolved path is written to stderr. Standard library only, no network — but the sources are TypeScript, so the Node must strip types: Node 22.18 or later (engines in `package.json`), which runs `.ts` directly. The program writes `board.json` (the ranked board), `data.js` (the dashboard's data), `dashboard/`, `screenshots/` and `dossier.json` (via `vendor/makefun-board.ts`) into the output directory (`MAKEFUN_OUTPUT_DIR`, default `/output`), after checking its own board against the gate's rules — in v2 including finite-value checks, the P(launch) range, and FDV covering expected value on every row.
 
+The sealed snapshot is supplied by the grader at `/input/snapshot.json` and is intentionally not vendored in this repository. For local runs, pass `--input <snapshot.json>` (or `--input <directory holding snapshot.json>`) to `main.ts`; for the tests, set `RADAR_SNAPSHOT=<snapshot.json>` — the real-snapshot tests resolve the snapshot from that variable, a repo-local `input/snapshot.json` when present, or the sibling kit copy, and skip with a clear message when none is found, while the synthetic-fixture tests always run.
+
 To read the radar, serve the *output* directory over HTTP — the dashboard loads its data file from beside its own folder, so the output root is the document root:
 
 ```

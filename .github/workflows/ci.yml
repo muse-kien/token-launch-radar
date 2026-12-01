@@ -24,11 +24,4 @@ jobs:
       - name: Run the test suite
         run: npm test
 
-      - name: Trial build into a temp dir
-        run: |
-          out="$(mktemp -d)"
-          MAKEFUN_OUTPUT_DIR="$out" npm start
-          test -f "$out/board.json"
-          test -f "$out/data.js"
-          test -f "$out/dashboard/index.html"
-          test -f "$out/dossier.json"
+      # No trial build here: the sealed snapshot is not vendored, so npm start has no input in CI (real-snapshot tests skip, synthetic ones still run).
