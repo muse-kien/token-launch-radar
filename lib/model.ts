@@ -167,6 +167,11 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
 //   haircut — the share of TVL that is the protocol's own fee-bearing base.
 //     A risk curator's TVL is clients' money under management, so only a
 //     quarter of it is priced; a CEX row is a custodial balance, a tenth.
+//     Bridge classes (Bridge, Cross Chain Bridge, Canonical Bridge) haircut
+//     to 0.35 (v2.2): bridge TVL is custodial pass-through of other chains'
+//     assets earning no protocol-owned carry, so it slots between Risk
+//     Curators (0.25) and Yield wrappers (0.55). The bridge anchors, betas
+//     and P_cat values stay unchanged — only the ownership haircut moves.
 //   anchor — FDV per $100M of effective TVL at the reference size.
 //   beta — how sub-linearly FDV grows with effective TVL (all < 1).
 //   pCat — the class's base probability of launching a token of its own.
@@ -188,8 +193,8 @@ const CATEGORY_TABLE = new Map<string, CategoryParams>([
   ['Prediction Market', { haircut: 1.0, anchor: 1.3, beta: 0.7, pCat: 0.55 }],
   ['Dexs', { haircut: 1.0, anchor: 1.05, beta: 0.7, pCat: 0.48 }],
   ['OTC Marketplace', { haircut: 1.0, anchor: 0.9, beta: 0.7, pCat: 0.45 }],
-  ['Bridge', { haircut: 1.0, anchor: 0.9, beta: 0.7, pCat: 0.4 }],
-  ['Cross Chain Bridge', { haircut: 1.0, anchor: 0.9, beta: 0.7, pCat: 0.4 }],
+  ['Bridge', { haircut: 0.35, anchor: 0.9, beta: 0.7, pCat: 0.4 }],
+  ['Cross Chain Bridge', { haircut: 0.35, anchor: 0.9, beta: 0.7, pCat: 0.4 }],
   ['Lending', { haircut: 1.0, anchor: 0.75, beta: 0.75, pCat: 0.5 }],
   ['Uncollateralized Lending', { haircut: 1.0, anchor: 0.7, beta: 0.75, pCat: 0.45 }],
   ['Collateral Markets', { haircut: 1.0, anchor: 0.7, beta: 0.72, pCat: 0.45 }],
@@ -222,7 +227,7 @@ const CATEGORY_TABLE = new Map<string, CategoryParams>([
   ['Decentralized BTC', { haircut: 0.5, anchor: 0.3, beta: 0.74, pCat: 0.15 }],
   ['Restaked BTC', { haircut: 0.5, anchor: 0.28, beta: 0.74, pCat: 0.12 }],
   ['Anchor BTC', { haircut: 0.5, anchor: 0.28, beta: 0.74, pCat: 0.12 }],
-  ['Canonical Bridge', { haircut: 1.0, anchor: 0.5, beta: 0.7, pCat: 0.06 }],
+  ['Canonical Bridge', { haircut: 0.35, anchor: 0.5, beta: 0.7, pCat: 0.06 }],
   ['CEX', { haircut: 0.1, anchor: 0.05, beta: 0.7, pCat: 0.02 }],
 ]);
 
@@ -424,6 +429,21 @@ export function chainMult(chains: string[]): number {
 //     product (LINK trades), Aster Bridge is the bridge arm of Aster
 //     (ASTER trades), and GMX Solana is a deployment of GMX (GMX trades).
 //     A sub-product of a tokened parent does not launch a second token.
+//
+// v2.2 adds three more named judgements of the same kinds:
+//
+//   * Bittensor dTAO (x0.12, parent-token sub-product): Bittensor's TAO
+//     already trades; dTAO is its subnet staking AMM child slug —
+//     DefiLlama leaves mcap blank on the child to avoid double-counting
+//     TAO, which is why the child sits on this pre-token board at all.
+//   * Figure Markets Prime and Figure Markets Exchange (x0.18 each,
+//     institutional/corporate entities): Figure is a regulated corporate
+//     lender; its markets sit on Provenance, whose HASH token already
+//     trades — the same B2B class as the advisory-firm overrides above.
+//   * RocketSwap Anubis V2 (x0.12, parent-token sub-product): a
+//     version-marker iteration of a tokened parent brand — the house's
+//     own watchlist rule treats names ending in a version marker as
+//     sub-products, not as independent launch candidates.
 // ---------------------------------------------------------------------------
 
 const NAMED_NON_LAUNCHERS = ['gauntlet', 'steakhouse', 'sentora', 'chaos labs'];
@@ -435,6 +455,17 @@ const PARENT_TOKEN_SUBPRODUCTS = new Map<string, number>([
   ['ccip', 0.12], // Chainlink's interoperability product; LINK trades
   ['aster-bridge', 0.12], // the bridge arm of Aster; ASTER trades
   ['gmx-solana', 0.12], // a Solana deployment of GMX; GMX trades
+  ['bittensor-dtao', 0.12], // Bittensor's subnet staking AMM child slug; TAO trades, and DefiLlama blanks the child's mcap to avoid double-counting it
+  ['rocketswap-anubis-v2', 0.12], // a version-marker iteration of a tokened parent brand; versioned names are sub-products, not new launches
+]);
+
+// Institutional/corporate entities: named overrides beside the advisory
+// firms above. Figure is a regulated corporate lender whose markets sit
+// on Provenance (HASH trades), so its products carry the same x0.18 B2B
+// penalty as Gauntlet, Steakhouse Financial, Sentora and Chaos Labs.
+const INSTITUTIONAL_ENTITIES = new Map<string, number>([
+  ['figure-markets-prime', 0.18], // Figure Markets' prime brokerage arm; a regulated corporate lender on Provenance (HASH trades)
+  ['figure-markets-exchange', 0.18], // Figure Markets' exchange arm; same corporate parent, same B2B class
 ]);
 
 // The bridged/wrapped-asset rule's brand arm: a Bridge / Canonical Bridge
@@ -476,6 +507,8 @@ export function entityFactor(p: Protocol): number {
   }
   const subproduct = PARENT_TOKEN_SUBPRODUCTS.get(slug);
   if (subproduct !== undefined) factor = Math.min(factor, subproduct);
+  const institutional = INSTITUTIONAL_ENTITIES.get(slug);
+  if (institutional !== undefined) factor = Math.min(factor, institutional);
   if (isBridgedWrappedAsset(p)) factor = Math.min(factor, 0.06);
   if (/\b(wrapped|staked|staking)\b/i.test(p.name)) factor = Math.min(factor, 0.3);
   return factor;

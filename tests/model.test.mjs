@@ -277,6 +277,61 @@ test('demotions v2.1: no wrapped-asset-rule protocol appears in the top 10', () 
   }
 });
 
+test('kernel v2.2: bridge classes haircut to 0.35, anchors/betas/P_cat unchanged', () => {
+  // Bridge TVL is custodial pass-through of other chains' assets earning
+  // no protocol-owned carry, so the ownership haircut drops from 1.00 to
+  // 0.35 — between Risk Curators (0.25) and Yield wrappers (0.55). Only
+  // the haircut moves; the rest of each bridge row is untouched.
+  assert.deepEqual(categoryParams('Bridge'), { haircut: 0.35, anchor: 0.9, beta: 0.7, pCat: 0.4 });
+  assert.deepEqual(categoryParams('Cross Chain Bridge'), { haircut: 0.35, anchor: 0.9, beta: 0.7, pCat: 0.4 });
+  assert.deepEqual(categoryParams('Canonical Bridge'), { haircut: 0.35, anchor: 0.5, beta: 0.7, pCat: 0.06 });
+});
+
+test('f_entity v2.2: the three new named overrides', () => {
+  // Parent-token sub-product: TAO already trades; dTAO is its child slug.
+  assert.equal(entityFactor(protocol({ slug: 'bittensor-dtao', name: 'Bittensor dTAO', category: 'Dexs' })), 0.12);
+  // Institutional/corporate entities: Figure is a regulated corporate
+  // lender on Provenance (HASH trades) — the advisory firms' x0.18 class.
+  assert.equal(entityFactor(protocol({ slug: 'figure-markets-prime', name: 'Figure Markets Prime', category: 'Lending' })), 0.18);
+  assert.equal(entityFactor(protocol({ slug: 'figure-markets-exchange', name: 'Figure Markets Exchange', category: 'OTC Marketplace' })), 0.18);
+  // Version-marker iteration of a tokened parent brand.
+  assert.equal(entityFactor(protocol({ slug: 'rocketswap-anubis-v2', name: 'RocketSwap Anubis V2', category: 'Dexs' })), 0.12);
+});
+
+test('demotions v2.2: the named entities and the bridge haircut reshape the top', () => {
+  const dtao = BOARD.rows.find((r) => r.slug === 'bittensor-dtao');
+  assert.ok(dtao, 'bittensor-dtao is on the board — rows are never deleted');
+  assert.equal(dtao.factors.f_entity, 0.12, 'bittensor-dtao f_entity');
+  assert.ok(dtao.rank > 20, `bittensor-dtao rank ${dtao.rank} must be outside the top 20`);
+
+  const prime = BOARD.rows.find((r) => r.slug === 'figure-markets-prime');
+  assert.ok(prime, 'figure-markets-prime is on the board');
+  assert.equal(prime.factors.f_entity, 0.18, 'figure-markets-prime f_entity');
+  assert.ok(prime.rank > 10, `figure-markets-prime rank ${prime.rank} must be outside the top 10`);
+
+  const rocket = BOARD.rows.find((r) => r.slug === 'rocketswap-anubis-v2');
+  assert.ok(rocket && rocket.factors.f_entity === 0.12, 'rocketswap-anubis-v2 carries the x0.12 override');
+
+  // The 0.35 bridge haircut halves the wrapped giants' priced TVL: both
+  // now sit under $30M of EV (they were ~$47.7M at a 1.00 haircut).
+  for (const slug of ['wbtc', 'coinbase-bridge']) {
+    const row = BOARD.rows.find((r) => r.slug === slug);
+    assert.ok(row.implied_value_usd < 30_000_000, `${slug} EV ${row.implied_value_usd}`);
+  }
+
+  // Unit is exempt from the wrapped-asset rule, and even after the bridge
+  // haircut it stays a genuine top-10 launch candidate.
+  const unit = BOARD.rows.find((r) => r.slug === 'unit');
+  assert.ok(unit && unit.rank <= 10, `unit rank ${unit && unit.rank} must stay in the top 10`);
+
+  // No bridge class leads the board any more.
+  const top = BOARD.rows[0];
+  assert.ok(
+    !['Bridge', 'Canonical Bridge', 'Cross Chain Bridge'].includes(top.category),
+    `#1 ${top.slug} is a ${top.category} row`,
+  );
+});
+
 test('every real row satisfies the v2 invariants and the farm-plan gate', () => {
   for (const row of BOARD.rows) {
     assert.ok(Number.isInteger(row.implied_value_usd) && row.implied_value_usd > 0, row.slug);
