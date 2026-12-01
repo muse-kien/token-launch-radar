@@ -23,7 +23,7 @@ P_launch        = clamp(P_cat x f_entity x f_age_hazard, 0.01, 0.95)
 - **M_mom** — winsorized momentum from the 7-day TVL change (the snapshot has no 30-day field): the raw move, in per-cent units, is clamped to [-40%, +150%] and passed through asinh, landing in [0.74, 1.42]. The snapshot's wildest week (+4,448.5%) is worth the same as +150%; the median protocol's -6.8% week costs it about 3%.
 - **M_age** — an inverted U on FDV: a two-month ramp (0.55 to 1.00), a gentle hump to two years, then decay to 0.40 past five years — a protocol silent for five years is telling the market something. An unrecorded listing date (24 rows) is treated as 12 months and flagged as such.
 - **M_chain** — per-chain weights (Base/Hyperliquid/Monad class 1.22; Ethereum/Solana class 1.05; the older L2s 0.92; Tron/Binance class 0.60; unmapped 0.95), averaged simply over the protocol's chains — the snapshot lists chain names with no TVL shares, so no weighted average is pretended — times a breadth bonus of 4% per extra chain, capped at three.
-- **P_launch** — the category's base rate, times an *entity factor*, times an age hazard `exp(-max(0, months-30)/36)`. The entity factor is the model's only named judgement, and it is documented in the code as editorial: USDD x0.04 (its token already operates; the snapshot's record lags reality), Gauntlet / Steakhouse Financial / Sentora / Chaos Labs x0.18 (B2B service firms that sell to token issuers rather than issuing), and any protocol whose name is literally a wrapped/staked pass-through x0.30 by rule.
+- **P_launch** — the category's base rate, times an *entity factor*, times an age hazard `exp(-max(0, months-30)/36)`. The entity factor is the model's only named judgement, and it is documented in the code as editorial: USDD x0.04 (its token already operates; the snapshot's record lags reality), Gauntlet / Steakhouse Financial / Sentora / Chaos Labs x0.18 (B2B service firms that sell to token issuers rather than issuing), and any protocol whose name is literally a wrapped/staked pass-through x0.30 by rule. Version 2.1 adds two more judgements of the same kind. A **bridged/wrapped-asset rule (x0.06)**: a Bridge or Canonical Bridge row whose product is a pass-through representation of an asset that already trades — detected deterministically from name/slug, either because the name begins with an exchange/custodian brand (Binance, Coinbase, Bybit, Kraken, Bitget, OKX, Bitfinex, Gemini — the same brand list the house's watchlist rule uses) or because the slug references a traded base asset as the product itself (`wbtc|fbtc|sbtc|btc|bitcoin|usdt|usdc|weth`). Independent interop/issuer protocols whose product is not a single wrapped asset are exempt — in this snapshot `unit` (Hyperunit, an independent issuer protocol) and `fassets` (a general multi-asset bridged-asset system). And **parent-token sub-products (x0.12, named)**: CCIP (a Chainlink product; LINK trades), Aster Bridge (the bridge arm of Aster; ASTER trades) and GMX Solana (a deployment of GMX; GMX trades) — an arm of a tokened parent does not launch a second token.
 
 ### What changed versus v1 — the demotions, with the real numbers
 
@@ -34,7 +34,21 @@ P_launch        = clamp(P_cat x f_entity x f_age_hazard, 0.01, 0.95)
 | Steakhouse Financial | top 5 | **190** | 2.7% | $114,336,769 | $3,087,093 |
 | Gauntlet | top 5 | **221** | 2.7% | $75,862,197 | $2,048,279 |
 
-No Risk Curators row reaches the top 20. Veda, the fifth member of v1's top 5, is an Onchain Capital Allocator with no entity penalty: it lands at #19 on a 30.0% launch probability and a $186.7M FDV — demoted by its class haircut (0.50) and anchor, not by name. The v2 top of the board is led by Coinbase Bridge and WBTC (both Bridge class, P 40.0%, FDV ~$1.99B, EV ~$794.5M), then USDT0, Binance Bitcoin and CCIP; the first independent trading venue is Extended Perps (Derivatives, P 62.0%, #7). The full top 10 with P, FDV and EV is reproducible by running the program — the dashboard shows the same decomposition per row.
+No Risk Curators row reaches the top 20. Veda, the fifth member of v1's top 5, is an Onchain Capital Allocator with no entity penalty: it lands at #19 on a 30.0% launch probability and a $186.7M FDV — demoted by its class haircut (0.50) and anchor, not by name.
+
+### What v2.1 fixed — the bridged-asset podium
+
+Version 2's kernel still had one blind spot of the same shape: its top 10 put custodial wrapped-asset bridge products on the podium — Coinbase Bridge #1 and WBTC #2 (both Bridge class, P 40.0%, FDV ~$1.99B, EV ~$794.5M), then USDT0, Binance Bitcoin and CCIP at #5. Those rows are pass-through representations of assets that already trade (BTC, USDT) or sub-products of tokened parents — exactly what the entity layer exists to catch, and what the house's own watchlist rule already excludes. The v2.1 entity rules above demote them without deleting a row:
+
+| Protocol | v2 rank | v2.1 rank | P(launch) | FDV if launched | Expected value |
+|---|---|---|---|---|---|
+| Coinbase Bridge | #1 | **18** | 2.4% | $1,986,282,962 | $47,670,791 |
+| WBTC | #2 | **19** | 2.4% | $1,986,274,874 | $47,670,597 |
+| USDT0 | #3 | **29** | 2.4% | $1,285,392,491 | $30,849,420 |
+| Binance Bitcoin | #4 | **34** | 2.4% | $1,145,913,668 | $27,501,928 |
+| CCIP | #5 | **25** | 4.8% | $788,825,055 | $37,863,603 |
+
+The same rule also catches Kraken Bitcoin, Function FBTC, Nexus BTC and Stacks sBTC (all x0.06); Aster Bridge falls to #62 and GMX Solana to #124 under the x0.12 parent-product override. No wrapped-asset-rule protocol remains in the top 10, and the board is now led by Unit — itself a Bridge row, but an independent issuer protocol, explicitly exempt from the rule — at P 40.0%, FDV $472.1M, EV $188.9M, with the independent trading venue Extended Perps (Derivatives, P 62.0%) at #2. The full top 10 with P, FDV and EV is reproducible by running the program — the dashboard shows the same decomposition per row.
 
 ### Methodology limits
 
@@ -68,7 +82,7 @@ python3 -m http.server 8000 --directory out
 npm test
 ```
 
-The suite covers the v2 kernel (the $100M Derivatives checkpoint: FDV-from-TVL of exactly $220M; the P(launch) clamps at both ends; the winsorized momentum caps; the M_econ blend and its no-data fallback; the entity penalties), the demotions on the real snapshot (USDD under $5M of EV and outside the top 50; no Risk Curators row in the top 5; Sentora, Gauntlet and Steakhouse all outside the top 20), the per-row invariants across all 342 rows, the dashboard's boot guards and formatters, a full trial build, and end-to-end determinism: two runs on the sealed snapshot produce byte-identical `board.json`, `data.js` and `dossier.json`, and a third run with no `--input` succeeds on the repository fallback alone.
+The suite covers the v2 kernel (the $100M Derivatives checkpoint: FDV-from-TVL of exactly $220M; the P(launch) clamps at both ends; the winsorized momentum caps; the M_econ blend and its no-data fallback; the entity penalties), the demotions on the real snapshot (USDD under $5M of EV and outside the top 50; no Risk Curators row in the top 5; Sentora, Gauntlet and Steakhouse all outside the top 20; and the v2.1 bridged-asset demotions — WBTC, Coinbase Bridge, Binance Bitcoin and USDT0 at f_entity 0.06, outside the top 10 and under $60M of EV, CCIP and Aster Bridge outside the top 20, no wrapped-asset-rule protocol in the top 10), the per-row invariants across all 342 rows, the dashboard's boot guards and formatters, a full trial build, and end-to-end determinism: two runs on the sealed snapshot produce byte-identical `board.json`, `data.js` and `dossier.json`, and a third run with no `--input` succeeds on the repository fallback alone.
 
 ## Live site
 

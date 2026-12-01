@@ -410,9 +410,61 @@ export function chainMult(chains: string[]): number {
 // are B2B risk-curation firms whose business is selling services to token
 // issuers, not issuing. A name that is literally a wrapped/staked
 // pass-through of another asset is penalized by rule, not by name.
+//
+// v2.1 adds two more judgements of the same kind, because the Bridge class
+// rate (0.40) cannot express them either:
+//
+//   * Bridged/wrapped-asset products (rule below, x0.06): a bridge whose
+//     product is a pass-through representation of an asset that already
+//     trades — wrapped BTC, bridged USDT — has no token of its own to
+//     launch; the value it carries belongs to the underlying asset. The
+//     house's own watchlist rule excludes such products for the same
+//     reason. Detection is deterministic, from name/slug only.
+//   * Parent-token sub-products (named, x0.12): CCIP is a Chainlink
+//     product (LINK trades), Aster Bridge is the bridge arm of Aster
+//     (ASTER trades), and GMX Solana is a deployment of GMX (GMX trades).
+//     A sub-product of a tokened parent does not launch a second token.
 // ---------------------------------------------------------------------------
 
 const NAMED_NON_LAUNCHERS = ['gauntlet', 'steakhouse', 'sentora', 'chaos labs'];
+
+// Parent-token sub-products: named overrides beside the USDD / advisory
+// overrides above. Each is an arm or deployment of a parent whose token
+// already trades, so its own launch odds are a fraction of its class rate.
+const PARENT_TOKEN_SUBPRODUCTS = new Map<string, number>([
+  ['ccip', 0.12], // Chainlink's interoperability product; LINK trades
+  ['aster-bridge', 0.12], // the bridge arm of Aster; ASTER trades
+  ['gmx-solana', 0.12], // a Solana deployment of GMX; GMX trades
+]);
+
+// The bridged/wrapped-asset rule's brand arm: a Bridge / Canonical Bridge
+// row whose name begins with an exchange/custodian brand is that brand's
+// wrapped-asset product (the same brand list the house's watchlist rule
+// uses), not an independent launch candidate.
+const WRAPPED_ASSET_BRANDS = [
+  'binance', 'coinbase', 'bybit', 'kraken', 'bitget', 'okx', 'bitfinex', 'gemini',
+];
+
+// The rule's slug arm: the slug references a traded base asset as the
+// product itself (wbtc, fbtc, sbtc, *-btc, *-bitcoin, usdt*, usdc*, weth).
+const WRAPPED_ASSET_SLUG = /(wbtc|fbtc|sbtc|btc|bitcoin|usdt|usdc|weth)/i;
+
+// Exemptions to the slug arm: independent interop/issuer protocols whose
+// product is NOT a single wrapped asset, so a base-asset substring in the
+// slug must not demote them. In this snapshot: 'unit' (Hyperunit, an
+// independent issuer protocol) and 'fassets' (a general multi-asset
+// bridged-asset system spanning many underlyings, not one wrapped asset).
+const WRAPPED_ASSET_EXEMPT_SLUGS = new Set(['unit', 'fassets']);
+
+/** True when p is a bridged/wrapped representation of an asset that already trades. */
+export function isBridgedWrappedAsset(p: Protocol): boolean {
+  if (p.category !== 'Bridge' && p.category !== 'Canonical Bridge') return false;
+  const slug = p.slug.toLowerCase();
+  if (WRAPPED_ASSET_EXEMPT_SLUGS.has(slug)) return false;
+  const name = p.name.toLowerCase();
+  if (WRAPPED_ASSET_BRANDS.some((brand) => name.startsWith(brand))) return true;
+  return WRAPPED_ASSET_SLUG.test(slug);
+}
 
 export function entityFactor(p: Protocol): number {
   const slug = p.slug.toLowerCase();
@@ -422,6 +474,9 @@ export function entityFactor(p: Protocol): number {
   for (const needle of NAMED_NON_LAUNCHERS) {
     if (slug.includes(needle) || name.includes(needle)) factor = Math.min(factor, 0.18);
   }
+  const subproduct = PARENT_TOKEN_SUBPRODUCTS.get(slug);
+  if (subproduct !== undefined) factor = Math.min(factor, subproduct);
+  if (isBridgedWrappedAsset(p)) factor = Math.min(factor, 0.06);
   if (/\b(wrapped|staked|staking)\b/i.test(p.name)) factor = Math.min(factor, 0.3);
   return factor;
 }
@@ -533,7 +588,7 @@ export function whyRanked(
   );
   const entityNote =
     f.f_entity < 1
-      ? ` An editorial entity penalty of x${f.f_entity.toFixed(2)} applies: this is a named non-launcher — a B2B service firm, an issuer whose token already operates, or a wrapped/staked pass-through — so its class rate overstates its own launch odds.`
+      ? ` An editorial entity penalty of x${f.f_entity.toFixed(2)} applies: this is a named non-launcher — a B2B service firm, an issuer whose token already operates, a wrapped/staked pass-through, a bridged/wrapped representation of an asset that already trades, or a sub-product of a tokened parent — so its class rate overstates its own launch odds.`
       : '';
   why.push(
     `A launch is not certain: ${cat} carries a base launch rate of ${pct1(f.p_cat)}, the age hazard contributes x${f.f_age_hazard.toFixed(2)}, ` +

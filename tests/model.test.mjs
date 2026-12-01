@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 
 import {
   ageDays, buildRadar, categoryParams, econAdjustment, entityFactor, fdvFromTvl,
-  momentumMult, parseSnapshot, recordsNoToken, score,
+  isBridgedWrappedAsset, momentumMult, parseSnapshot, recordsNoToken, score,
 } from '../lib/model.ts';
 
 const AS_OF = '2026-11-14';
@@ -215,6 +215,65 @@ test('demotions: no Risk Curators row in the top 5, the named three outside the 
     const row = BOARD.rows.find((r) => r.slug === slug);
     assert.ok(row && row.rank > 20, `${slug} rank ${row && row.rank}`);
     assert.ok(Math.abs(row.p_launch - 0.027) < 1e-9, 'P = 0.15 class rate x 0.18 entity penalty');
+  }
+});
+
+test('f_entity v2.1: the bridged/wrapped-asset rule and its exemptions', () => {
+  const bridge = (slug, name) => protocol({ slug, name, category: 'Bridge' });
+  // Brand arm: the name begins with an exchange/custodian brand.
+  assert.equal(entityFactor(bridge('coinbase-bridge', 'Coinbase Bridge')), 0.06);
+  assert.equal(entityFactor(bridge('kraken-bitcoin', 'Kraken Bitcoin')), 0.06);
+  // Slug arm: the slug references a traded base asset as the product itself.
+  assert.equal(entityFactor(bridge('wbtc', 'WBTC')), 0.06);
+  assert.equal(entityFactor(bridge('usdt0', 'USDT0')), 0.06);
+  assert.equal(entityFactor(bridge('function-fbtc', 'Function FBTC')), 0.06);
+  // The rule is scoped to Bridge / Canonical Bridge rows only.
+  assert.equal(isBridgedWrappedAsset(protocol({ slug: 'wbtc', name: 'WBTC', category: 'Lending' })), false);
+  assert.equal(isBridgedWrappedAsset(bridge('some-bridge', 'Some Bridge')), false);
+  // Exemptions: independent interop/issuer protocols are not single wrapped assets.
+  assert.equal(entityFactor(bridge('unit', 'Unit')), 1);
+  assert.equal(entityFactor(bridge('fassets', 'FAssets')), 1);
+  // Parent-token sub-products carry their named x0.12 override.
+  assert.equal(entityFactor(bridge('ccip', 'CCIP')), 0.12);
+  assert.equal(entityFactor(bridge('aster-bridge', 'Aster Bridge')), 0.12);
+  assert.equal(entityFactor(protocol({ slug: 'gmx-solana', name: 'GMX Solana', category: 'Derivatives' })), 0.12);
+});
+
+test('demotions v2.1: the wrapped-asset bridges leave the podium', () => {
+  for (const slug of ['wbtc', 'coinbase-bridge', 'binance-bitcoin', 'usdt0']) {
+    const row = BOARD.rows.find((r) => r.slug === slug);
+    assert.ok(row, `${slug} is on the board — rows are never deleted`);
+    assert.equal(row.factors.f_entity, 0.06, `${slug} f_entity`);
+    assert.ok(row.rank > 10, `${slug} rank ${row.rank} must be outside the top 10`);
+    assert.ok(row.implied_value_usd < 60_000_000, `${slug} EV ${row.implied_value_usd}`);
+  }
+  // The rule catches every named wrapped product on this snapshot.
+  for (const slug of ['kraken-bitcoin', 'function-fbtc', 'nexus-btc', 'stacks-sbtc']) {
+    const row = BOARD.rows.find((r) => r.slug === slug);
+    assert.ok(row && row.factors.f_entity === 0.06, `${slug} f_entity ${row && row.factors.f_entity}`);
+  }
+});
+
+test('demotions v2.1: parent-token sub-products fall out of contention', () => {
+  for (const slug of ['ccip', 'aster-bridge']) {
+    const row = BOARD.rows.find((r) => r.slug === slug);
+    assert.ok(row, `${slug} is on the board`);
+    assert.equal(row.factors.f_entity, 0.12, `${slug} f_entity`);
+    assert.ok(row.rank > 20, `${slug} rank ${row.rank} must be outside the top 20`);
+  }
+  const gmx = BOARD.rows.find((r) => r.slug === 'gmx-solana');
+  assert.ok(gmx && gmx.factors.f_entity === 0.12, 'gmx-solana carries the x0.12 override');
+});
+
+test('demotions v2.1: no wrapped-asset-rule protocol appears in the top 10', () => {
+  const bySlug = new Map(REAL.protocols.map((p) => [p.slug, p]));
+  for (const row of BOARD.rows.slice(0, 10)) {
+    assert.equal(isBridgedWrappedAsset(bySlug.get(row.slug)), false, `${row.slug} at #${row.rank}`);
+  }
+  // The exemptions are real protocols, not dead code: both keep f_entity 1.
+  for (const slug of ['unit', 'fassets']) {
+    const row = BOARD.rows.find((r) => r.slug === slug);
+    assert.ok(row && row.factors.f_entity === 1, `${slug} stays unpenalized`);
   }
 });
 
