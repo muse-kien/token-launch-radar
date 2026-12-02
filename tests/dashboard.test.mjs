@@ -47,7 +47,7 @@ function boot(radar, { loadFailed = false, hash = '' } = {}) {
 }
 
 function counts(overrides = {}) {
-  return { protocols: 758, pre_token: 201, watchlist: 40, live: 416, ...overrides };
+  return { protocols: 758, pre_token: 238, watchlist: 40, live: 416, ...overrides };
 }
 
 function row(overrides = {}) {
@@ -123,7 +123,7 @@ function audit(overrides = {}) {
     integrity: {
       snapshotProtocols: 758,
       snapshotWatchlist: 40,
-      preToken: 201,
+      preToken: 238,
       tokenized: 416,
       watchlistPreToken: 40,
       watchlistTokenized: 0,
@@ -132,7 +132,7 @@ function audit(overrides = {}) {
       nonFiniteOutputs: 0,
       deterministicFolds: true,
       snapshotSha256: 'abc123',
-      structuralExcluded: 123,
+      structuralExcluded: 86,
       inheritedExcluded: 18,
       curePlateau: 0.79,
       ageFloorDate: '2021-10-20',
@@ -289,7 +289,7 @@ test('the set-aside buckets render inherited and structural rows', () => {
   assert.match(elements.get('excluded-body').innerHTML, /Inherited token/);
   assert.match(elements.get('excluded-body').innerHTML, /Structural custody\/peg/);
   const auditHtml = elements.get('audit').innerHTML;
-  assert.match(auditHtml, /123 non-watchlist rows in custodial\/peg structural categories/);
+  assert.match(auditHtml, /86 non-watchlist rows in custodial\/peg structural categories/);
   assert.match(auditHtml, /18 non-watchlist rows inherit an existing token/);
   assert.match(auditHtml, /Cure plateau c = 0\.790/);
   assert.match(auditHtml, /2021-10-20/);

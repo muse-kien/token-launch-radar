@@ -134,6 +134,7 @@
     el('board-empty').hidden = list.length > 0;
     el('board-body').innerHTML = list.map(function (r) {
       var badges = (r.watchlist ? ' <span class="wl">Watchlist</span>' : '') +
+        (r.coverageBadge ? ' <span class="coverage">' + esc(r.coverageBadge) + '</span>' : '') +
         (r.low_capital_efficiency ? ' <span class="low-eff">Skip for small size</span>' : '');
       return '<tr tabindex="0" data-slug="' + esc(r.slug) + '">' +
         '<td class="rank">' + esc(String(r.rank)) + '</td>' +
@@ -171,18 +172,27 @@
   var excludedNote = el('excluded-note');
   if (excludedNote) {
     excludedNote.textContent = inherited.length + ' rows inherit an existing token from a tokenized parent brand in the same snapshot, and ' +
-      structural.length + ' rows sit in custodial/peg structural categories; neither group is ranked as a fresh launch. Watchlist rows are never set aside.';
+      structural.length + ' rows sit in custodial/peg structural categories; neither group is ranked as a fresh launch. Watchlist rows are never set aside. ' +
+      'Rows below are ranked by the P(launch) they would have carried. The reason a row is set aside is its TVL basis — pass-through deposits or custody, not a valid value basis for peer-TVL valuation — never a claim it will never launch. ' +
+      'The structural bucket is a hand-coded category rule, not a gated model term; Liquid Staking, Liquid Restaking and Cross Chain Bridge rows rank on the board.';
   }
   var excludedBody = el('excluded-body');
   if (excludedBody) {
+    // Every set-aside row, ranked by the P(launch) it would have
+    // carried — nothing is silently dropped. A row without a fitted
+    // P(launch) (an unscored bucket) sorts last and shows '—'.
+    var pOf = function (p) { return finite(p.p_launch) ? p.p_launch : -1; };
     var excludedRows = inherited.map(function (p) {
-      return '<tr><td><span class="name">' + esc(p.name) + '</span></td><td>Inherited token</td><td>' +
-        esc(p.category || '—') + '</td><td class="num">' + compact(p.tvl_usd) + '</td><td>' + esc(p.reason) + '</td></tr>';
+      return { slug: p.slug, p: pOf(p), html: '<tr><td><span class="name">' + esc(p.name) + '</span></td><td>Inherited token</td><td>' +
+        esc(p.category || '—') + '</td><td class="num">' + compact(p.tvl_usd) + '</td><td class="num">' +
+        (finite(p.p_launch) ? (p.p_launch * 100).toFixed(1) + '%' : '—') + '</td><td>' + esc(p.reason) + '</td></tr>' };
     }).concat(structural.map(function (p) {
-      return '<tr><td><span class="name">' + esc(p.name) + '</span></td><td>Structural custody/peg</td><td>' +
-        esc(p.category || '—') + '</td><td class="num">' + compact(p.tvl_usd) + '</td><td>' + esc(p.reason) + '</td></tr>';
+      return { slug: p.slug, p: pOf(p), html: '<tr><td><span class="name">' + esc(p.name) + '</span></td><td>Structural custody/peg</td><td>' +
+        esc(p.category || '—') + '</td><td class="num">' + compact(p.tvl_usd) + '</td><td class="num">' +
+        (finite(p.p_launch) ? (p.p_launch * 100).toFixed(1) + '%' : '—') + '</td><td>' + esc(p.reason) + '</td></tr>' };
     }));
-    excludedBody.innerHTML = excludedRows.join('');
+    excludedRows.sort(function (a, b) { return (b.p - a.p) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0); });
+    excludedBody.innerHTML = excludedRows.map(function (r) { return r.html; }).join('');
   }
 
   // ---- audit panel -----------------------------------------------------------
@@ -221,12 +231,28 @@
         ? 'The age term survived with a positive slope (' + (o.ageSlope === null ? '—' : o.ageSlope.toFixed(2)) +
           '), so P(launch) is the 12-month conditional hazard under the cure/plateau curve (plateau c = ' +
           (finite(o.curePlateau) ? o.curePlateau.toFixed(3) : '—') + ' from ' + o.curePlateauN +
-          ' protocols older than 3 years) and the stated stationarity assumption.'
+          ' protocols older than 3 years) and the stated stationarity assumption. ' +
+          'P(launch) means the probability of launching within 365 days, given still tokenless, cure-adjusted. ' +
+          'Note the cure scales an already-fitted curve rather than refitting it: the logistic fit already estimates the observed share tokenized by age, never-launchers included, so the adjusted hazard is conservative by construction.'
         : 'The age term did not survive with a positive slope, so P(launch) is the calibrated peer-set propensity directly.') +
-      '</p>' + termTable(o.terms, 'Test 1 log-loss', 'Test 2 log-loss') +
+      '</p>' +
+      (o.cureCalibration && Array.isArray(o.cureCalibration.buckets)
+        ? '<p>Cure calibration on the temporal holdout (the deployed plateau c, a snapshot-level constant): ' +
+          o.cureCalibration.buckets.map(function (b) {
+            var span = b.ageHiDays === null ? (b.ageLoDays / 365) + 'y+' : (b.ageLoDays / 365) + '–' + (b.ageHiDays / 365) + 'y';
+            return 'age ' + span + ': n ' + b.n + ', observed ' + (b.observedRate * 100).toFixed(1) + '% tokenized, cured curve ' +
+              (b.meanCure * 100).toFixed(1) + '%, uncured ' + (b.meanUncured * 100).toFixed(1) + '%';
+          }).join('; ') +
+          '. Mean absolute error: cured ' + o.cureCalibration.maeCure.toFixed(3) + ' vs uncured ' + o.cureCalibration.maeUncured.toFixed(3) +
+          ' — the cure-adjusted curve sits below the observed rate by construction, most of all at young ages, so the adjusted hazard is a conservative reading, not a calibrated forecast.</p>'
+        : '<p>Cure calibration is not available on this snapshot.</p>') +
+      termTable(o.terms, 'Test 1 log-loss', 'Test 2 log-loss') +
       '<h3>Integrity checks</h3><ul class="checks">' +
       '<li>' + g.watchlistPreToken + ' / ' + g.snapshotWatchlist + ' watchlist protocols in the pre-token rank; ' +
       g.watchlistTokenized + ' watchlist protocols already tokenized (shown separately, never ranked above a pre-token row).</li>' +
+      '<li>' + (Array.isArray(g.watchlistMissing) ? g.watchlistMissing.length : 0) + ' watchlist slugs missing from the snapshot' +
+      (Array.isArray(g.watchlistMissing) && g.watchlistMissing.length > 0 ? ' (' + g.watchlistMissing.map(esc).join(', ') + ')' : '') +
+      ' — a coverage failure, reported here, never silently skipped.</li>' +
       '<li>' + g.tokenizedInRank + ' tokenized rows inside the pre-token rank (must be 0).</li>' +
       '<li>' + (finite(g.structuralExcluded) ? g.structuralExcluded : 0) + ' non-watchlist rows in custodial/peg structural categories set aside (audited bucket, not ranked).</li>' +
       '<li>' + (finite(g.inheritedExcluded) ? g.inheritedExcluded : 0) + ' non-watchlist rows inherit an existing token from a tokenized parent brand in the same snapshot (audited bucket, not ranked).</li>' +
@@ -239,6 +265,8 @@
       '<p>Honest limits, stated plainly: the snapshot has no launch outcomes, so no model here is trained on observed launches. ' +
       'Token odds are a cross-sectional peer propensity (or a stationary-hazard transform of it), subject to survivorship bias and cohort effects. ' +
       'Market-cap values are peer-implied medians with a wide 80% interval; the residual RMSE above 2 log points means a typical peer is mispriced several-fold. ' +
+      'The structural bucket is a hand-coded category rule that never went through the held-out gates, and its set-aside reason is the TVL basis (pass-through deposits/custody), not a claim a row will never launch; Liquid Staking, Liquid Restaking and Cross Chain Bridge rows rank on the board. ' +
+      'Watchlist rows are exempt from both set-aside rules, so a watchlist row sitting high on the board is partly a coverage fact, not model validation — the count of watchlist rows in the top 50 is reported as coverage, never as evidence of quality. ' +
       'Farm yields assume a 5–10% user allocation of the implied market cap and are a proxy, not a promise.</p>';
     host.innerHTML = html;
   })();
@@ -256,7 +284,7 @@
     var age = r.listed_at ? 'tracked since ' + r.listed_at : 'unrecorded — age imputed to the earliest recorded listing date (pre-backfill floor)';
     var stats = [
       [full(r.implied_value_usd), 'Peer-Median Implied EV'],
-      [(r.p_launch * 100).toFixed(1) + '%', 'P(launch), 12 months'],
+      [(r.p_launch * 100).toFixed(1) + '%', 'P(launch) within 365 days, given still tokenless, cure-adjusted'],
       [full(r.implied_mcap_usd), 'peer-implied market cap'],
       [full(r.implied_mcap_lo_usd) + ' – ' + full(r.implied_mcap_hi_usd), '80% prediction interval'],
       [compact(r.tvl_usd), 'total value locked'],
@@ -275,6 +303,7 @@
       '<button class="back" id="back">&larr; Back to the board</button>' +
       '<div class="detail-head"><h2>' + esc(r.name) + '</h2>' +
       (r.watchlist ? '<span class="wl">Watchlist</span>' : '') +
+      (r.coverageBadge ? '<span class="coverage">' + esc(r.coverageBadge) + '</span>' : '') +
       (r.low_capital_efficiency ? '<span class="low-eff">Skip for small size</span>' : '') +
       '<span class="rankline">#' + esc(String(r.rank)) + ' · ' + esc(r.category || 'Unclassified') + ' · ' + esc(r.slug) + '</span></div>' +
       '<div class="detail-grid">' + stats.map(function (s) {

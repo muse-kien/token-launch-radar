@@ -36,11 +36,24 @@
 //     existing-token status; watchlist rows are exempt, so every
 //     pre-token watchlist row stays on the board.
 //   - structural custody/peg rows: non-watchlist rows in custodial or
-//     peg/wrapper categories (CEX, bridge and liquid-staking families,
-//     restaked/anchored/wrapped BTC, stablecoin wrappers) — off-chain
-//     Proof-of-Reserves trackers and currency wrappers, not pre-token
-//     governance protocols. They are listed in the dashboard's audited
-//     bucket, not scored.
+//     peg/wrapper categories (CEX, Bridge, Canonical Bridge, restaked/
+//     anchored/wrapped BTC, stablecoin wrappers) — off-chain Proof-of-
+//     Reserves trackers and currency wrappers whose TVL is pass-through
+//     deposits or custody, not a value basis for peer-TVL valuation.
+//     The set-aside reason is that TVL basis, never a claim the row
+//     will not launch: Liquid Staking, Liquid Restaking and Cross Chain
+//     Bridge rows rank on the board, because those categories hold
+//     genuine pre-token launch candidates (some of the highest
+//     pre-token-to-token conversion of the last cycle). Bridge stays
+//     set aside only because this snapshot's pre-token Bridge rows are
+//     custody/wrapped pass-through (WBTC $7.9B, coinbase-bridge $7.2B,
+//     binance-bitcoin $4.7B, usdt0 $3.6B, ccip $1.8B) — verified row by
+//     row, not assumed from the category name. The structural bucket is
+//     a hand-coded category rule: it never went through the K-fold and
+//     temporal-holdout gates, and the audit panel says so.
+// Both buckets are shown in full on the dashboard and in the dossier,
+// ranked by the same fitted P(launch) the board uses, with the rule
+// and reason per row — nothing is silently dropped.
 //
 // Every term in both regressions is kept ONLY if it improves out-of-sample
 // error on BOTH held-out tests (stratified K-fold CV, and a temporal
@@ -129,8 +142,27 @@ export interface OddsAudit {
   curePlateau: number; // empirical mature-cohort plateau c (1 = no cure applied)
   curePlateauN: number; // protocols older than 3 years the plateau was estimated from
   curePlateauTokenized: number; // of those, how many record a token
+  /** Cure-adjusted hazard calibration on the temporal holdout, by age bucket (null when it cannot run). */
+  cureCalibration: CureCalibration | null;
   coefficients: { group: string; coefficient: number }[];
   terms: TermAudit[];
+}
+
+/** One age bucket of the cure calibration (temporal holdout, both directions). */
+export interface CureCalibrationBucket {
+  ageLoDays: number;
+  ageHiDays: number | null; // null = open-ended (1095 days and older)
+  n: number;
+  observedRate: number; // share of the bucket's rows that record a token
+  meanCure: number; // mean cure-adjusted cumulative incidence c * F(t)
+  meanUncured: number; // mean fitted cumulative incidence F(t)
+}
+
+/** Calibration of the cure-adjusted curve against observed tokenization, by age bucket. */
+export interface CureCalibration {
+  buckets: CureCalibrationBucket[];
+  maeCure: number; // n-weighted mean |meanCure - observedRate| across buckets
+  maeUncured: number; // the same for the uncured curve
 }
 
 export interface ModelAudit {
@@ -150,6 +182,7 @@ export interface ModelAudit {
     snapshotSha256: string | null;
     structuralExcluded: number; // non-watchlist custody/peg rows set aside, not ranked
     inheritedExcluded: number; // non-watchlist brand children set aside, not ranked
+    watchlistMissing: string[]; // watchlist slugs absent from the snapshot entirely (a coverage failure, never silently skipped)
     curePlateau: number; // mature-cohort plateau c used by the hazard (1 = no cure)
     ageFloorDate: string | null; // earliest recorded listed_at: the legacy-age floor
   };
@@ -170,6 +203,8 @@ export interface RadarRow extends BoardRow {
   chains: string[];
   listed_at: string | null;
   watchlist: boolean;
+  /** Non-null only for a watchlist row that a set-aside rule would have caught: the coverage exemption kept it ranked. */
+  coverageBadge: string | null;
   // v4 decomposition, carried in data.js only (never in board.json):
   p_launch: number;
   implied_mcap_usd: number; // peer-implied circulating market cap (V_hat)
@@ -211,6 +246,8 @@ export interface InheritedTokenRow {
   brandToken: string; // distinctive leading brand token, snapshot-derived
   parentSlugs: string[]; // tokenized rows in the same snapshot sharing the brand token
   reason: string;
+  /** The fitted P(launch) the row would carry — scored, never ranked — so the bucket is auditable. */
+  p_launch: number;
 }
 
 /** A recordsNoToken row set aside as a custodial/peg structural non-launcher. */
@@ -220,6 +257,8 @@ export interface StructuralRow {
   category: string | null;
   tvl_usd: number;
   reason: string;
+  /** The fitted P(launch) the row would carry — scored, never ranked — so the bucket is auditable. */
+  p_launch: number;
 }
 
 export interface Radar {
@@ -270,10 +309,16 @@ export function parseSnapshot(text: string): Snapshot {
   if (typeof raw?.as_of !== 'string' || !Array.isArray(raw?.protocols) || !Array.isArray(raw?.watchlist)) {
     throw new Error('snapshot: expected as_of, protocols[] and watchlist[]');
   }
+  const seenSlugs = new Set<string>();
   for (const p of raw.protocols) {
     if (typeof p?.slug !== 'string' || typeof p?.name !== 'string' || typeof p?.tvl_usd !== 'number') {
       throw new Error('snapshot: a protocol is missing its slug, name or tvl_usd');
     }
+    // Duplicate slugs would silently overwrite each other in the slug
+    // lookup (bySlug.get), so refuse them here instead of ranking a
+    // shadowed row.
+    if (seenSlugs.has(p.slug)) throw new Error(`snapshot: duplicate slug ${p.slug}`);
+    seenSlugs.add(p.slug);
     // A JSON literal like 1e999 parses to Infinity while still reading as a
     // 'number' above; an infinite TVL would poison every score it touches.
     if (!Number.isFinite(p.tvl_usd)) {
@@ -454,6 +499,9 @@ export function inheritedTokenRows(snapshot: Snapshot): InheritedTokenRow[] {
       brandToken: brand,
       parentSlugs,
       reason: `shares the distinctive brand token "${brand}" with tokenized ${parentSlugs.join(', ')} in the same snapshot, so it inherits existing-token status`,
+      // Unscored here: buildRadar fills p_launch from the fitted models.
+      // NaN means no score was attached (the dashboard renders it as '—').
+      p_launch: Number.NaN,
     });
   }
   out.sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
@@ -462,22 +510,29 @@ export function inheritedTokenRows(snapshot: Snapshot): InheritedTokenRow[] {
 
 /**
  * Structural custody/peg categories, from the snapshot's category column
- * only: CEX rows are off-chain Proof-of-Reserves trackers, bridge and
- * liquid-staking families are wrapped/staked products of assets whose
- * token already trades, and restaked/anchored/wrapped-BTC plus stablecoin
- * wrappers are currency/custody wrappers — not pre-token governance
- * protocols. This is the category set the house's own watchlist rule
- * already excludes (Bridge, Canonical Bridge, Liquid Staking, Liquid
- * Restaking, Restaked BTC, CEX) plus the peg/wrapper families (Cross
- * Chain Bridge, Anchor BTC, Decentralized BTC, Stablecoin Wrapper).
+ * only. CEX rows are off-chain Proof-of-Reserves trackers; Bridge and
+ * Canonical Bridge rows are wrapped/custody pass-through whose TVL is
+ * not a governance protocol's own TVL; restaked/anchored/wrapped-BTC
+ * plus stablecoin wrappers are currency/custody wrappers. The honest
+ * reason for setting them aside is that TVL basis — peer-TVL valuation
+ * does not apply to pass-through deposits or custody — never a claim
+ * they will not launch. Liquid Staking, Liquid Restaking and Cross
+ * Chain Bridge are deliberately NOT here: those categories hold genuine
+ * pre-token launch candidates, some of the highest pre-token-to-token
+ * conversion of the last cycle (ether.fi, Renzo, Puffer, Swell, Lombard,
+ * Stargate, Across), and the odds model itself keeps the category prior,
+ * so it would already give them high P(launch). Bridge stays only
+ * because this snapshot's pre-token Bridge rows are custody/wrapped
+ * pass-through (WBTC $7.9B, coinbase-bridge $7.2B, binance-bitcoin
+ * $4.7B, usdt0 $3.6B, ccip $1.8B) — verified row by row, not assumed
+ * from the category name. This list is a hand-coded category rule: it
+ * never went through the K-fold and temporal-holdout gates, and the
+ * audit panel says so.
  */
 export const STRUCTURAL_CATEGORIES: ReadonlySet<string> = new Set([
   'CEX',
   'Bridge',
   'Canonical Bridge',
-  'Cross Chain Bridge',
-  'Liquid Staking',
-  'Liquid Restaking',
   'Restaked BTC',
   'Anchor BTC',
   'Decentralized BTC',
@@ -508,7 +563,10 @@ export function structuralBucketRows(snapshot: Snapshot, inheritedSlugs: Set<str
       name: p.name,
       category: p.category,
       tvl_usd: p.tvl_usd,
-      reason: `category ${p.category} is a custodial/peg structural category (off-chain Proof-of-Reserves tracker or wrapped/pegged-asset wrapper), not a pre-token governance protocol`,
+      reason: `category ${p.category} is a custodial/peg structural category: its TVL is pass-through deposits or custody, not a valid value basis for peer-TVL valuation — so the row is set aside, not a claim it will never launch`,
+      // Unscored here: buildRadar fills p_launch from the fitted models.
+      // NaN means no score was attached (the dashboard renders it as '—').
+      p_launch: Number.NaN,
     });
   }
   out.sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
@@ -525,6 +583,23 @@ export function structuralBucketRows(snapshot: Snapshot, inheritedSlugs: Set<str
 //   P(launch in 365d | tokenless at t) = (F_cure(t+365) - F_cure(t)) / (1 - F_cure(t))
 // As t grows, F_cure(t) -> c and the numerator -> 0, so old holdouts
 // collapse toward the 0.01 floor while young protocols are barely moved.
+// The 1095-day threshold feeds ONLY the plateau estimate: the cure is
+// applied the same way at every age, so there is no step at 3 years —
+// two otherwise identical rows a day apart on either side of it score
+// the same way, and every reported hazard is the cured value (a young
+// row's hazard falls by roughly the factor c from its uncured value).
+// Disclosure, stated in the audit panel and README too: F(t) comes from
+// the logistic fit on has_token, so it already estimates the observed
+// share tokenized by age t, never-launchers included. Multiplying by c
+// therefore scales an already-fitted curve rather than refitting it —
+// the cure-adjusted hazard is conservative by construction, and the
+// adjusted curve no longer matches the observed tokenization rate at
+// the ages actually observed (see cureCalibration in the odds audit).
+// The plateau estimate itself pools ages 3–5 years, so it is roughly a
+// lower bound on the true asymptote, and rows whose listing date was
+// imputed to the legacy-age floor land in the old cohort, which can
+// shift c. DefiLlama delisting dead tokenless projects biases it the
+// other way.
 // ---------------------------------------------------------------------------
 
 /** Protocols older than 3 years define the mature cohort for the plateau. */
@@ -1098,6 +1173,81 @@ export function oddsCv(
   };
 }
 
+/**
+ * Cure calibration on the temporal holdout: fit the logistic odds model
+ * on each temporal cohort (older 65% / newer 35%, and the reverse),
+ * predict cumulative incidence F(t) for the held-out rows at their own
+ * ages, and compare the cure-adjusted curve c*F(t) against the observed
+ * tokenization rate by age bucket. The plateau c is a snapshot-level
+ * constant (the deployed model's estimate from the full snapshot, not a
+ * fitted term — the same status it has in gateOdds), so the holdout
+ * tests the logistic curve with the deployed cure applied; estimating c
+ * from each training cohort instead would silently switch the cure off
+ * (c = 1) for the reverse split, whose young training cohort holds no
+ * mature rows. Rows with no listing date are excluded (the temporal
+ * splits drop undated rows). Expect the cured curve to sit BELOW the
+ * observed rate by construction: F(t) already estimates the observed
+ * share tokenized by age, so scaling by c < 1 double-shrinks it — the
+ * calibration quantifies that conservatism instead of hiding it.
+ * Returns null when no temporal split can run.
+ */
+export function cureCalibration(
+  rows: Protocol[],
+  asOf: string,
+  groups: FeatureGroup[],
+): CureCalibration | null {
+  const dateOf = (p: Protocol) => {
+    const d = ageDays(asOf, p.listed_at);
+    return d === null ? null : Date.parse(asOf) - d * DAY_MS;
+  };
+  const splits = temporalSplits(rows, dateOf);
+  if (splits.length === 0) return null;
+  const targetOf = (p: Protocol) => (recordsToken(p) ? 1 : 0);
+  const chainKeysOf = (p: Protocol) => p.chains;
+  // The deployed plateau: a snapshot-level constant, not a fitted term.
+  const c = curePlateauEstimate(rows, asOf).plateau;
+  const acc = [
+    { ageLoDays: 0, ageHiDays: 365 as number | null, n: 0, observed: 0, cure: 0, uncured: 0 },
+    { ageLoDays: 365, ageHiDays: 730 as number | null, n: 0, observed: 0, cure: 0, uncured: 0 },
+    { ageLoDays: 730, ageHiDays: 1095 as number | null, n: 0, observed: 0, cure: 0, uncured: 0 },
+    { ageLoDays: 1095, ageHiDays: null as number | null, n: 0, observed: 0, cure: 0, uncured: 0 },
+  ];
+  for (const split of splits) {
+    const train = split.train.map((i) => rows[i]);
+    const ctx = buildFoldContext(train, asOf, targetOf, chainKeysOf);
+    const fit = fitLogistic(
+      split.train.map((i) => designRow(rows[i], groups, ctx)),
+      split.train.map((i) => targetOf(rows[i])),
+    );
+    for (const i of split.test) {
+      const p = rows[i];
+      const days = ageDays(asOf, p.listed_at);
+      if (days === null) continue;
+      const age = Math.max(1, days);
+      const f = predictLogistic(fit, designRow(p, groups, ctx));
+      const bucket = acc.find((b) => age >= b.ageLoDays && (b.ageHiDays === null || age < b.ageHiDays));
+      if (bucket === undefined) continue;
+      bucket.n += 1;
+      bucket.observed += targetOf(p);
+      bucket.cure += c * f;
+      bucket.uncured += f;
+    }
+  }
+  const totalN = acc.reduce((s, b) => s + b.n, 0);
+  if (totalN === 0) return null;
+  const buckets: CureCalibrationBucket[] = acc.map((b) => ({
+    ageLoDays: b.ageLoDays,
+    ageHiDays: b.ageHiDays,
+    n: b.n,
+    observedRate: b.n === 0 ? 0 : b.observed / b.n,
+    meanCure: b.n === 0 ? 0 : b.cure / b.n,
+    meanUncured: b.n === 0 ? 0 : b.uncured / b.n,
+  }));
+  const mae = (key: 'meanCure' | 'meanUncured'): number =>
+    buckets.reduce((s, b) => s + b.n * Math.abs(b[key] - b.observedRate), 0) / totalN;
+  return { buckets, maeCure: mae('meanCure'), maeUncured: mae('meanUncured') };
+}
+
 // ---------------------------------------------------------------------------
 // Gating: forward selection where a term is kept ONLY when it improves
 // out-of-sample error on BOTH held-out tests. The baseline is the
@@ -1331,6 +1481,7 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
     curePlateau: plateau.plateau,
     curePlateauN: plateau.nOld,
     curePlateauTokenized: plateau.tokenizedOld,
+    cureCalibration: null,
     coefficients: [],
     terms: FEATURE_GROUPS.map((g) => ({
       group: g,
@@ -1437,6 +1588,8 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
   }
   const ctx = buildFoldContext(rows, asOf, (p) => (recordsToken(p) ? 1 : 0), (p) => p.chains);
   const fit = fitLogistic(rows.map((p) => designRow(p, current, ctx)), y);
+  // Cure calibration on the temporal holdout, with the gated term set.
+  const calibration = cureCalibration(rows, asOf, current);
   // Out-of-fold predictions for the calibration check (ECE, 10 bins).
   const rng = mulberry32(SNAPSHOT_SEED);
   const strata: number[][] = [[], []];
@@ -1523,6 +1676,7 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
       curePlateau: plateau.plateau,
       curePlateauN: plateau.nOld,
       curePlateauTokenized: plateau.tokenizedOld,
+      cureCalibration: calibration,
       coefficients,
       terms: termAudits,
     },
@@ -2085,7 +2239,7 @@ export function whyRanked(
       `Term contributions in log points: ${valTerms === '' ? 'intercept only' : valTerms}. This is a market-cap estimate, not an FDV — the snapshot carries no FDV.`,
   );
   const oddsMethod = hazardUsed
-    ? 'the 12-month conditional launch hazard under the cure/plateau curve (cumulative incidence flattened near the mature-cohort plateau, so old holdouts score near the floor) and the stated stationarity assumption (cross-sectional cohorts are assumed to follow the same age-tokenization curve)'
+    ? 'the 12-month conditional launch hazard under the cure/plateau curve — the probability of launching within 365 days, given still tokenless, cure-adjusted (cumulative incidence flattened near the mature-cohort plateau, so old holdouts score near the floor) and the stated stationarity assumption (cross-sectional cohorts are assumed to follow the same age-tokenization curve). Note the cure scales an already-fitted curve rather than refitting it: the logistic fit already estimates the observed share tokenized by age, never-launchers included, so the adjusted hazard is conservative by construction; the temporal-holdout cure calibration in the audit panel quantifies how far below the observed rate the adjusted curve sits'
     : 'the calibrated peer-set tokenization propensity itself, because the age term did not survive the held-out gates with a positive slope';
   why.push(
     `A launch is not certain: P(launch) = ${pct1(s.pLaunch)} comes from an L2 logistic fit of has_token over all ${totalCount} protocols, using ${oddsMethod}. ` +
@@ -2148,6 +2302,14 @@ export function buildBoard(snapshot: Snapshot, valuation: ValuationModel, odds: 
   const inheritedSlugs = new Set(inherited.map((r) => r.slug));
   const structural = structuralBucketRows(snapshot, inheritedSlugs);
   const structuralSlugs = new Set(structural.map((r) => r.slug));
+  // Watchlist transparency: which ranked watchlist rows would a set-aside
+  // rule have caught, had the coverage exemption not applied? Recompute
+  // both rules with the exemption switched off (an empty watchlist) and
+  // badge the rows that trip either rule — the badge names the rule, so
+  // the exemption is visible instead of silent.
+  const noWatch = { ...snapshot, watchlist: [] };
+  const wouldInherit = new Set(inheritedTokenRows(noWatch).map((r) => r.slug));
+  const wouldStructural = new Set(structuralBucketRows(noWatch, new Set()).map((r) => r.slug));
   const field = snapshot.protocols.filter(
     (p) => recordsNoToken(p) && !inheritedSlugs.has(p.slug) && !structuralSlugs.has(p.slug),
   );
@@ -2174,6 +2336,13 @@ export function buildBoard(snapshot: Snapshot, valuation: ValuationModel, odds: 
     // value: a near-zero TVL row whose raw EV rounds to 0 is floored at
     // 1, and its mcap is floored with it.
     const impliedMcap = Math.max(Math.round(s.vHat), value);
+    const badgeParts: string[] = [];
+    if (watch.has(p.slug)) {
+      if (wouldInherit.has(p.slug)) badgeParts.push('inheritance');
+      if (wouldStructural.has(p.slug)) badgeParts.push('structural');
+    }
+    const coverageBadge =
+      badgeParts.length === 0 ? null : `kept for coverage; would be set aside by the ${badgeParts.join(' + ')} rule`;
     rows.push({
       slug: p.slug,
       name: p.name,
@@ -2186,6 +2355,7 @@ export function buildBoard(snapshot: Snapshot, valuation: ValuationModel, odds: 
       chains: p.chains,
       listed_at: p.listed_at,
       watchlist: watch.has(p.slug),
+      coverageBadge,
       p_launch: s.pLaunch,
       implied_mcap_usd: impliedMcap,
       implied_mcap_lo_usd: Math.round(s.vLo),
@@ -2243,10 +2413,21 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
   const tokWatch = tokenizedWatchlist(snapshot);
   // The same audited set-asides buildBoard applied, exposed for the
   // dashboard's buckets (computed from the same functions, so the
-  // counts always agree with the board).
+  // counts always agree with the board). Each set-aside row is scored
+  // with the same fitted models — never ranked — so the dashboard and
+  // the dossier can show every set-aside row with the P(launch) it
+  // would have carried, ranked by it, instead of silently dropping it.
   const inherited = inheritedTokenRows(snapshot);
   const inheritedSlugs = new Set(inherited.map((r) => r.slug));
   const structural = structuralBucketRows(snapshot, inheritedSlugs);
+  const bySlug = new Map(snapshot.protocols.map((p) => [p.slug, p]));
+  for (const row of [...inherited, ...structural]) {
+    const p = bySlug.get(row.slug);
+    if (p !== undefined) row.p_launch = scoreProtocol(p, valuation, odds, snapshot.as_of).pLaunch;
+  }
+  // Watchlist slugs absent from the snapshot entirely: a coverage
+  // failure the run must report, never silently skip.
+  const watchlistMissing = snapshot.watchlist.filter((slug) => !bySlug.has(slug));
   const anomalies = snapshot.protocols.filter(isMcapAnomaly).length;
   const watchPre = snapshot.watchlist.filter((slug) => {
     const p = snapshot.protocols.find((q) => q.slug === slug);
@@ -2293,6 +2474,7 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
         snapshotSha256,
         structuralExcluded: structural.length,
         inheritedExcluded: inherited.length,
+        watchlistMissing,
         curePlateau: odds.curePlateau,
         ageFloorDate: odds.ctx.ageFloorDate,
       },

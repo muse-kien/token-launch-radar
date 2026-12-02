@@ -68,7 +68,7 @@ test(
       }
 
       const board = JSON.parse(readFileSync(join(outA, 'board.json'), 'utf8'));
-      assert.equal(board.rows.length, 201, 'the board holds the ranked pre-token protocols');
+      assert.equal(board.rows.length, 238, 'the board holds the ranked pre-token protocols');
       const snap = JSON.parse(readFileSync(snapshot, 'utf8'));
       const slugs = new Set(board.rows.map((r) => r.slug));
       assert.equal(snap.watchlist.length, 40);
@@ -79,7 +79,7 @@ test(
       // if the repo-local fallback (resolved from main.ts's own URL) finds
       // the copy's input/snapshot.json.
       const stdout = run(outC, [], repoCopy);
-      assert.match(stdout, /201 ranked/);
+      assert.match(stdout, /238 ranked/);
       assert.equal(sha256(join(outC, 'board.json')), sha256(join(outA, 'board.json')));
     } finally {
       rmSync(outA, { recursive: true, force: true });

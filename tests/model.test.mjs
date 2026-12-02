@@ -334,8 +334,8 @@ test('farmNumbers break-even math: gas divided by the mid yield rate', () => {
 // The sealed snapshot is not vendored in this repo (see snapshot.mjs), so it
 // is loaded only when the resolver finds one; otherwise the vendored demo
 // fixture stands in. Board-shape assertions below run against whichever
-// snapshot resolved — both hold 342 recordsNoToken rows of which 201 are
-// ranked (18 inherited-token children and 123 structural rows set aside)
+// snapshot resolved — both hold 342 recordsNoToken rows of which 238 are
+// ranked (18 inherited-token children and 86 structural rows set aside)
 // and a 40 watchlist — while the exact fitted-term assertions run only
 // on the sealed snapshot (758 protocols), where the gates' outcome is
 // pinned.
@@ -348,14 +348,14 @@ const IS_SEALED = REAL !== null && REAL.protocols.length === 758;
 const NEEDS_SEALED = { skip: !IS_SEALED ? 'sealed snapshot (758 protocols) required — skipping fitted-term assertions' : false };
 
 test('the board holds every ranked pre-token row and all 40 watchlist slugs', NEEDS_SNAPSHOT, () => {
-  // 342 protocols record no token; 18 inherited-token children and 123
+  // 342 protocols record no token; 18 inherited-token children and 86
   // structural custody/peg rows are set aside into audited buckets, so
-  // the ranked board holds 201 rows.
-  assert.equal(BOARD.rows.length, 201);
+  // the ranked board holds 238 rows.
+  assert.equal(BOARD.rows.length, 238);
   assert.equal(BOARD.inheritedToken.length, 18);
-  assert.equal(BOARD.structuralNonLaunch.length, 123);
+  assert.equal(BOARD.structuralNonLaunch.length, 86);
   assert.equal(BOARD.audit.integrity.inheritedExcluded, 18);
-  assert.equal(BOARD.audit.integrity.structuralExcluded, 123);
+  assert.equal(BOARD.audit.integrity.structuralExcluded, 86);
   assert.equal(BOARD.rows.filter((r) => r.watchlist).length, 40);
   for (const slug of REAL.watchlist) {
     assert.ok(BOARD.rows.some((r) => r.slug === slug), `watchlist slug ${slug} on the board`);

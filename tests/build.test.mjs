@@ -30,7 +30,7 @@ test(
         encoding: 'utf8',
         timeout: 55_000,
       });
-      assert.match(stdout, /201 ranked/);
+      assert.match(stdout, /238 ranked/);
       assert.match(stdout, /model v4/);
 
       // The hand-in itself.
@@ -39,11 +39,12 @@ test(
       assert.ok(existsSync(join(out, 'dashboard', 'index.html')), 'dashboard/index.html copied');
       assert.ok(existsSync(join(out, 'dashboard', 'app.js')), 'dashboard/app.js copied');
       assert.ok(existsSync(join(out, 'dashboard', 'app.css')), 'dashboard/app.css copied');
+      assert.ok(existsSync(join(out, 'dashboard', 'set-aside.md')), 'dashboard/set-aside.md written (every set-aside row, ranked by P(launch))');
       assert.ok(existsSync(join(out, 'dossier.json')), 'dossier.json written');
 
       // The board honours the gate's shape.
       const board = JSON.parse(readFileSync(join(out, 'board.json'), 'utf8'));
-      assert.equal(board.rows.length, 201);
+      assert.equal(board.rows.length, 238);
       assert.equal(board.rows[0].rank, 1);
       assert.ok(board.rows.every((r) => Number.isInteger(r.implied_value_usd) && r.implied_value_usd > 0));
       assert.ok(board.rows.every((r) => r.farm_steps.length >= 3 && r.farm_steps.length <= 12));
@@ -51,18 +52,24 @@ test(
       // data.js actually carries the radar the page boots from, v4 fields included.
       const data = readFileSync(join(out, 'data.js'), 'utf8');
       assert.ok(data.startsWith('window.RADAR='), 'data.js assigns window.RADAR');
-      assert.match(data, /"pre_token":201/);
+      assert.match(data, /"pre_token":238/);
       assert.match(data, /"implied_mcap_usd"/, 'v4 rows carry the peer-implied market cap');
       assert.match(data, /"tokenizedWatchlist"/, 'v4 carries the tokenized-watchlist section');
       assert.match(data, /"inheritedToken"/, 'v4 fix-up carries the inherited-token bucket');
       assert.match(data, /"structuralNonLaunch"/, 'v4 fix-up carries the structural bucket');
       assert.match(data, /"valuation"/, 'v4 carries the model audit');
 
+      // The set-aside file holds every set-aside row, ranked by P(launch).
+      const setAside = readFileSync(join(out, 'dashboard', 'set-aside.md'), 'utf8');
+      assert.equal((setAside.match(/^\| \d+ \|/gm) ?? []).length, 104, '18 inherited + 86 structural rows in set-aside.md');
+      assert.match(setAside, /wbtc/);
+
       // The dashboard source stays inside the dossier's 64 KiB text budget.
       const sourceBytes =
         readFileSync(join(out, 'dashboard', 'index.html')).length +
         readFileSync(join(out, 'dashboard', 'app.js')).length +
-        readFileSync(join(out, 'dashboard', 'app.css')).length;
+        readFileSync(join(out, 'dashboard', 'app.css')).length +
+        readFileSync(join(out, 'dashboard', 'set-aside.md')).length;
       assert.ok(sourceBytes <= 65_536, `dashboard source ${sourceBytes} bytes exceeds the 64 KiB dossier budget`);
 
       // No network addresses in the dashboard's attributes, CSS or JS imports.
@@ -77,7 +84,7 @@ test(
       for (const leaked of ['tests', '.github', 'input', 'lib', 'vendor']) {
         assert.ok(!existsSync(join(out, leaked)), `${leaked}/ must not appear in the output`);
       }
-      assert.deepEqual(readdirSync(join(out, 'dashboard')).sort(), ['app.css', 'app.js', 'index.html']);
+      assert.deepEqual(readdirSync(join(out, 'dashboard')).sort(), ['app.css', 'app.js', 'index.html', 'set-aside.md']);
     } finally {
       rmSync(out, { recursive: true, force: true });
     }

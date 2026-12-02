@@ -158,24 +158,33 @@ test('inheritance exempts watchlist rows: a watchlist child stays on the board',
 
 // --- A3: structural custody/peg bucket (category column only) ---------------
 
-test('CEX and bridge rows are set aside as structural non-launchers; DeFi rows stay', () => {
+test('CEX and bridge rows are set aside as structural non-launchers; liquid-staking rows now rank', () => {
   const cex = protocol({ slug: 'central-exchange', name: 'Central Exchange', category: 'CEX' });
   const bridge = protocol({ slug: 'some-bridge', name: 'Some Bridge', category: 'Bridge' });
   const lst = protocol({ slug: 'some-lst', name: 'Some LST', category: 'Liquid Staking' });
+  const lrt = protocol({ slug: 'some-lrt', name: 'Some LRT', category: 'Liquid Restaking' });
+  const ccb = protocol({ slug: 'some-ccb', name: 'Some CCB', category: 'Cross Chain Bridge' });
   const lending = protocol({ slug: 'real-lending', name: 'Real Lending', category: 'Lending' });
-  const snap = parseSnapshot(snapshotOf(fittableField([cex, bridge, lst, lending])));
+  const snap = parseSnapshot(snapshotOf(fittableField([cex, bridge, lst, lrt, ccb, lending])));
   assert.equal(isStructuralNonLauncher(cex), true);
   assert.equal(isStructuralNonLauncher(bridge), true);
-  assert.equal(isStructuralNonLauncher(lst), true);
+  // QA2 narrowing: Liquid Staking, Liquid Restaking and Cross Chain
+  // Bridge hold genuine pre-token launch candidates, so they rank.
+  assert.equal(isStructuralNonLauncher(lst), false);
+  assert.equal(isStructuralNonLauncher(lrt), false);
+  assert.equal(isStructuralNonLauncher(ccb), false);
   assert.equal(isStructuralNonLauncher(lending), false);
   assert.equal(isStructuralNonLauncher(protocol({ category: null })), false);
   const bucket = structuralBucketRows(snap);
-  assert.deepEqual(bucket.map((r) => r.slug), ['central-exchange', 'some-bridge', 'some-lst']);
+  assert.deepEqual(bucket.map((r) => r.slug), ['central-exchange', 'some-bridge']);
   const radar = buildRadar(snap);
   assert.ok(!radar.rows.some((r) => r.slug === 'central-exchange'));
   assert.ok(!radar.rows.some((r) => r.slug === 'some-bridge'));
+  assert.ok(radar.rows.some((r) => r.slug === 'some-lst'), 'a liquid-staking row ranks now');
+  assert.ok(radar.rows.some((r) => r.slug === 'some-lrt'), 'a liquid-restaking row ranks now');
+  assert.ok(radar.rows.some((r) => r.slug === 'some-ccb'), 'a cross-chain-bridge row ranks now');
   assert.ok(radar.rows.some((r) => r.slug === 'real-lending'));
-  assert.equal(radar.structuralNonLaunch.length, 3);
+  assert.equal(radar.structuralNonLaunch.length, 2);
 });
 
 test('the structural bucket exempts watchlist rows', () => {
@@ -192,7 +201,15 @@ test('every structural category is a category-column value, never a name list', 
   }
   assert.ok(STRUCTURAL_CATEGORIES.has('CEX'));
   assert.ok(STRUCTURAL_CATEGORIES.has('Bridge'));
-  assert.ok(STRUCTURAL_CATEGORIES.has('Liquid Staking'));
+  assert.ok(STRUCTURAL_CATEGORIES.has('Canonical Bridge'));
+  assert.ok(STRUCTURAL_CATEGORIES.has('Stablecoin Wrapper'));
+  assert.ok(STRUCTURAL_CATEGORIES.has('Restaked BTC'));
+  assert.ok(STRUCTURAL_CATEGORIES.has('Anchor BTC'));
+  assert.ok(STRUCTURAL_CATEGORIES.has('Decentralized BTC'));
+  // QA2 narrowing: these hold genuine pre-token launch candidates.
+  assert.ok(!STRUCTURAL_CATEGORIES.has('Liquid Staking'));
+  assert.ok(!STRUCTURAL_CATEGORIES.has('Liquid Restaking'));
+  assert.ok(!STRUCTURAL_CATEGORIES.has('Cross Chain Bridge'));
 });
 
 // --- A4 + B2: cure/plateau hazard and its saturation guard ------------------
@@ -395,15 +412,111 @@ test('the cure hazard collapses old mega-TVL holdouts and leaves young protocols
   assert.ok(curvanceScored.pLaunch >= 0.15, `young Curvance must keep a live hazard, got ${curvanceScored.pLaunch}`);
 });
 
-test('the cleaned top 15 holds no wrapper, CEX or peg row', NEEDS_SEALED, () => {
+test('the cleaned top 15 holds no CEX, bridge or peg row, and the narrowed list ranks liquid staking', NEEDS_SEALED, () => {
   const radar = buildRadar(REAL);
   const top15 = radar.rows.slice(0, 15);
   for (const row of top15) {
     assert.ok(!STRUCTURAL_CATEGORIES.has(row.category ?? ''), `#${row.rank} ${row.slug} is a structural ${row.category} row`);
     assert.ok(!radar.inheritedToken.some((r) => r.slug === row.slug), `#${row.rank} ${row.slug} is an inherited child`);
   }
-  const watchTop50 = radar.rows.filter((r) => r.watchlist && r.rank <= 50).length;
-  assert.ok(watchTop50 >= 20, `only ${watchTop50} watchlist rows in the top 50`);
   assert.equal(radar.rows[0].slug, 'usdd', 'USDD is the top row: the single peg exception, a house-watchlist row that must stay ranked');
   assert.ok(radar.rows[0].p_launch < 0.2, 'USDD tops only at a collapsed hazard');
+  // The narrowed structural list lets genuine liquid-staking candidates rank.
+  assert.ok(top15.some((r) => r.slug === 'liquid-collective'), 'liquid-collective ranks in the top 15');
+  assert.ok(top15.some((r) => r.slug === 'coinbase-wrapped-staked-eth'), 'coinbase-wrapped-staked-eth ranks in the top 15');
+  // The top-50 watchlist count is coverage, not validation: it is only
+  // reported, never asserted as a quality bar.
+  assert.equal(radar.rows.filter((r) => r.watchlist).length, 40, 'all 40 watchlist rows stay on the board');
+});
+
+test('watchlist rows a set-aside rule would have caught carry a coverage badge', NEEDS_SEALED, () => {
+  const radar = buildRadar(REAL);
+  const badged = radar.rows.filter((r) => r.coverageBadge !== null);
+  assert.deepEqual(
+    badged.map((r) => r.slug).sort(),
+    ['mezo-earn', 'saturn'],
+    'exactly the two watchlist rows a set-aside rule would catch are badged',
+  );
+  assert.match(radar.rows.find((r) => r.slug === 'mezo-earn').coverageBadge, /inheritance/);
+  assert.match(radar.rows.find((r) => r.slug === 'saturn').coverageBadge, /structural/);
+  assert.equal(radar.rows.find((r) => r.slug === 'usdd').coverageBadge, null, 'USDD trips no set-aside rule');
+});
+
+// --- QA2 round 2 (2026-12-02): cure reconciliation, set-aside visibility,
+// watchlist transparency, duplicate slugs -----------------------------------
+
+test('duplicate slugs in the snapshot are refused at parse time', () => {
+  assert.throws(
+    () => parseSnapshot(snapshotOf([protocol({ slug: 'dup' }), protocol({ slug: 'dup' })])),
+    /duplicate slug dup/,
+  );
+});
+
+test('the cure is applied the same way at every age: no step at 1095 days', NEEDS_SEALED, () => {
+  const valuation = gateValuation(
+    REAL.protocols.filter((p) => recordsToken(p) && p.mcap_usd !== null && p.mcap_usd > 0),
+    REAL.as_of,
+  );
+  const odds = gateOdds(REAL.protocols, REAL.as_of);
+  assert.ok(odds.hazardUsed, 'the hazard path must be in use for this test to mean anything');
+  // Score the same young protocol at 1094 vs 1096 days old: the smooth
+  // cure curve moves a little; a step at the 3-year threshold would cliff.
+  const base = REAL.protocols.find((q) => q.slug === 'curvance');
+  const asOfMs = Date.parse(`${REAL.as_of}T00:00:00Z`);
+  const hazardAt = (age) => {
+    const standin = { ...base, listed_at: new Date(asOfMs - age * 86_400_000).toISOString().slice(0, 10) };
+    return scoreProtocol(standin, valuation, odds, REAL.as_of).pLaunch;
+  };
+  const h1094 = hazardAt(1094);
+  const h1096 = hazardAt(1096);
+  assert.ok(Math.abs(h1096 - h1094) < 0.01, `hazard cliffs at 3 years: ${h1094} -> ${h1096}`);
+  // And the young row's cured hazard sits below its uncured value by
+  // roughly the plateau factor (Curvance: 39.9% uncured -> 23.5% cured).
+  const curvance = REAL.protocols.find((q) => q.slug === 'curvance');
+  const days = ageDays(REAL.as_of, curvance.listed_at);
+  const rowAt = (age) => {
+    const standin = { ...curvance, listed_at: new Date(asOfMs - age * 86_400_000).toISOString().slice(0, 10) };
+    return designRow(standin, odds.groups, odds.ctx);
+  };
+  const fT = predictLogistic(odds.fit, rowAt(Math.max(1, days)));
+  const fT365 = predictLogistic(odds.fit, rowAt(Math.max(1, days) + 365));
+  const uncured = conditionalHazard(fT, fT365, 1);
+  const cured = scoreProtocol(curvance, valuation, odds, REAL.as_of).pLaunch;
+  assert.ok(cured < uncured, `cured ${cured} must sit below uncured ${uncured}`);
+  assert.ok(Math.abs(cured - 0.235) < 0.01, `Curvance cured hazard ${cured} should be ~23.5%`);
+  assert.ok(Math.abs(uncured - 0.399) < 0.01, `Curvance uncured hazard ${uncured} should be ~39.9%`);
+});
+
+test('every set-aside row carries a finite fitted P(launch)', NEEDS_SEALED, () => {
+  const radar = buildRadar(REAL);
+  assert.equal(radar.inheritedToken.length, 18);
+  assert.equal(radar.structuralNonLaunch.length, 86);
+  for (const row of [...radar.inheritedToken, ...radar.structuralNonLaunch]) {
+    assert.ok(Number.isFinite(row.p_launch), `${row.slug} has no fitted P(launch)`);
+    assert.ok(row.p_launch >= 0.01 && row.p_launch <= 0.95, `${row.slug} P ${row.p_launch}`);
+  }
+  // The counts still reconcile with the old board size.
+  assert.equal(radar.rows.length + radar.inheritedToken.length + radar.structuralNonLaunch.length, 342);
+});
+
+test('a watchlist slug missing from the snapshot is reported, never silently skipped', () => {
+  const snap = parseSnapshot(snapshotOf(fittableField(), ['ghost-slug', 'pre-0']));
+  const radar = buildRadar(snap);
+  assert.deepEqual(radar.audit.integrity.watchlistMissing, ['ghost-slug']);
+  assert.ok(!radar.rows.some((r) => r.slug === 'ghost-slug'), 'the missing slug is not invented onto the board');
+  assert.ok(radar.rows.some((r) => r.slug === 'pre-0'), 'the present watchlist slug still ranks');
+});
+
+test('cure calibration on the temporal holdout is finite and the cured curve sits below the uncured curve', NEEDS_SEALED, () => {
+  const odds = gateOdds(REAL.protocols, REAL.as_of);
+  const cal = odds.audit.cureCalibration;
+  assert.ok(cal !== null, 'cure calibration must run on the sealed snapshot');
+  assert.equal(cal.buckets.length, 4);
+  for (const bucket of cal.buckets) {
+    assert.ok(bucket.n > 0, 'every age bucket must hold rows');
+    assert.ok(Number.isFinite(bucket.observedRate) && Number.isFinite(bucket.meanCure) && Number.isFinite(bucket.meanUncured));
+    assert.ok(bucket.meanCure <= bucket.meanUncured + 1e-12, 'the cured curve must sit at or below the uncured curve');
+  }
+  assert.ok(Number.isFinite(cal.maeCure) && Number.isFinite(cal.maeUncured));
+  assert.ok(cal.maeCure > cal.maeUncured, 'the cure is conservative by construction, so its MAE is the larger one');
 });

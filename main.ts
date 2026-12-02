@@ -107,6 +107,45 @@ if (!pageFiles.some((n) => n.endsWith('.css')) || !pageFiles.some((n) => n.endsW
   fail('dashboard/ needs at least one .css and one .js file');
 }
 
+// The set-aside file: every recordsNoToken row the board set aside,
+// ranked by the same fitted P(launch) the board uses, with the rule and
+// reason per row — so the dossier (which is built from dashboard/ only)
+// shows the full audited buckets, not just the ranked board. Written
+// from the fitted radar, so a rebuild from the same snapshot is
+// byte-identical; the repo's dashboard/ does not carry it because it is
+// snapshot-derived data, not page source.
+const setAsideRows = [
+  ...radar.inheritedToken.map((r) => ({ ...r, bucket: 'inherited-token' })),
+  ...radar.structuralNonLaunch.map((r) => ({ ...r, bucket: 'structural' })),
+].sort(
+  (a, b) =>
+    (Number.isFinite(b.p_launch) ? b.p_launch : -1) - (Number.isFinite(a.p_launch) ? a.p_launch : -1) ||
+    (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0),
+);
+const setAsideMd = [
+  '# Set aside — not ranked as fresh launches',
+  '',
+  'Every recordsNoToken row the board set aside, ranked by the fitted P(launch) it would have carried (the probability of launching within 365 days, given still tokenless, cure-adjusted). The reason a row is set aside is its TVL basis — pass-through deposits or custody, not a valid value basis for peer-TVL valuation — never a claim it will never launch. Watchlist rows are never set aside. The structural bucket is a hand-coded category rule, not a gated model term.',
+  '',
+  '| # | Protocol | Category | Bucket | P(launch) | Rule / reason |',
+  '|---:|---|---|---|---:|---|',
+  ...setAsideRows.map((r, i) => {
+    // The rule column carries the row-specific reason in full: for an
+    // inherited row, the brand token and its tokenized parents; for a
+    // structural row, the category. The generic part of the reason (TVL
+    // is pass-through deposits/custody, not a value basis) is stated in
+    // the header above and in the dashboard table's prose reasons.
+    const rule =
+      r.bucket === 'inherited-token'
+        ? `inherited-token: brand "${r.brandToken}" <- ${(r as { parentSlugs: string[] }).parentSlugs.join(', ')}`
+        : `structural: category ${r.category ?? 'Unclassified'} (pass-through TVL)`;
+    const p = Number.isFinite(r.p_launch) ? `${(r.p_launch * 100).toFixed(1)}%` : '—';
+    return `| ${i + 1} | ${r.slug} | ${r.category ?? 'Unclassified'} | ${r.bucket} | ${p} | ${rule} |`;
+  }),
+  '',
+].join('\n');
+writeFileSync(join(outDir, 'dashboard', 'set-aside.md'), setAsideMd);
+
 const shots = copyPlainFiles(join(repoDir, 'screenshots'), join(outDir, 'screenshots'));
 if (shots.length < 3 || shots.length > 4) fail(`screenshots/ holds ${shots.length} images; hand in 3 or 4`);
 
@@ -139,7 +178,8 @@ process.stdout.write(
   `token launch radar (model v4): ${snapshot.protocols.length} protocols read, ${radar.counts.live} already have a token, ` +
     `${radar.rows.length} ranked (all ${snapshot.watchlist.length} watchlist protocols covered; ` +
     `${radar.audit.integrity.watchlistTokenized} watchlist protocols already tokenized, ${radar.audit.integrity.mcapAnomalies} mcap anomalies; ` +
-    `${radar.audit.integrity.inheritedExcluded} inherited-token children and ${radar.audit.integrity.structuralExcluded} structural custody/peg rows set aside)\n` +
+    `${radar.audit.integrity.inheritedExcluded} inherited-token children and ${radar.audit.integrity.structuralExcluded} structural custody/peg rows set aside; ` +
+    `${radar.audit.integrity.watchlistMissing.length} watchlist slugs missing from the snapshot)\n` +
     `token launch radar (model v4): valuation ridge on ${valAudit.nTrain} peers kept [${keptVal}] ` +
     `(held-out RMSE ${valAudit.test1Rmse.toFixed(3)} / ${valAudit.test2Rmse.toFixed(3)} vs baseline ${valAudit.baselineTest1Rmse.toFixed(3)} / ${valAudit.baselineTest2Rmse.toFixed(3)}); ` +
     `odds logistic on ${oddsAudit.nTrain} kept [${keptOdds}] (log-loss ${oddsAudit.test1LogLoss.toFixed(3)} / ${oddsAudit.test2LogLoss.toFixed(3)}, hazard ${oddsAudit.hazardUsed ? 'used' : 'not used'}, cure plateau ${oddsAudit.curePlateau.toFixed(3)})\n` +
