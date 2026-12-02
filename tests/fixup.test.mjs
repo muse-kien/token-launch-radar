@@ -392,21 +392,26 @@ const REAL = SNAPSHOT_PATH === null ? null : parseSnapshot(readFileSync(SNAPSHOT
 const IS_SEALED = REAL !== null && REAL.protocols.length === 758;
 const NEEDS_SEALED = { skip: !IS_SEALED ? 'sealed snapshot (758 protocols) required — skipping fitted-term assertions' : false };
 
-test('the cure hazard collapses old mega-TVL holdouts and leaves young protocols up', NEEDS_SEALED, () => {
+test('the cured sensitivity collapses old mega-TVL holdouts; the headline is uncured', NEEDS_SEALED, () => {
   const valuation = gateValuation(
     REAL.protocols.filter((p) => recordsToken(p) && p.mcap_usd !== null && p.mcap_usd > 0),
     REAL.as_of,
   );
   const odds = gateOdds(REAL.protocols, REAL.as_of);
-  assert.ok(odds.curePlateau < 1, 'the plateau must be below 1 for the cure to bite');
+  assert.ok(odds.curePlateau < 1, 'the plateau must be below 1 for the sensitivity to bite');
   const wbtc = REAL.protocols.find((q) => q.slug === 'wbtc');
   const wbtcScored = scoreProtocol(wbtc, valuation, odds, REAL.as_of);
   const wbtcPropensity = predictLogistic(odds.fit, designRow(wbtc, odds.groups, odds.ctx));
-  assert.ok(wbtcScored.pLaunch < 0.15, `WBTC hazard ${wbtcScored.pLaunch} must collapse from propensity ${wbtcPropensity}`);
-  assert.ok(wbtcScored.pLaunch < wbtcPropensity);
+  assert.ok(wbtcScored.pLaunchCured < 0.15, `WBTC cured sensitivity ${wbtcScored.pLaunchCured} must collapse from propensity ${wbtcPropensity}`);
+  assert.ok(wbtcScored.pLaunchCured < wbtcPropensity);
+  // The headline is the UNCURED hazard: WBTC's headline stays near its
+  // propensity — it is the structural bucket, not the cure, that keeps
+  // WBTC off the board.
+  assert.ok(Math.abs(wbtcScored.pLaunch - 0.241) < 0.01, `WBTC headline hazard ${wbtcScored.pLaunch} should be ~24.1% uncured`);
   const usdd = REAL.protocols.find((q) => q.slug === 'usdd');
   const usddScored = scoreProtocol(usdd, valuation, odds, REAL.as_of);
-  assert.ok(usddScored.pLaunch < 0.2, `USDD hazard ${usddScored.pLaunch} must fall below its old 25.3%`);
+  assert.ok(Math.abs(usddScored.pLaunch - 0.253) < 0.01, `USDD headline hazard ${usddScored.pLaunch} should be ~25.3% uncured`);
+  assert.ok(usddScored.pLaunchCured < 0.2, `USDD cured sensitivity ${usddScored.pLaunchCured} must fall below its headline 25.3%`);
   const curvance = REAL.protocols.find((q) => q.slug === 'curvance');
   const curvanceScored = scoreProtocol(curvance, valuation, odds, REAL.as_of);
   assert.ok(curvanceScored.pLaunch >= 0.15, `young Curvance must keep a live hazard, got ${curvanceScored.pLaunch}`);
@@ -420,7 +425,7 @@ test('the cleaned top 15 holds no CEX, bridge or peg row, and the narrowed list 
     assert.ok(!radar.inheritedToken.some((r) => r.slug === row.slug), `#${row.rank} ${row.slug} is an inherited child`);
   }
   assert.equal(radar.rows[0].slug, 'usdd', 'USDD is the top row: the single peg exception, a house-watchlist row that must stay ranked');
-  assert.ok(radar.rows[0].p_launch < 0.2, 'USDD tops only at a collapsed hazard');
+  assert.ok(Math.abs(radar.rows[0].p_launch - 0.253) < 0.01, 'USDD tops at the uncured hazard — the board is clean because the contamination above it was removed, not because a cure collapsed it');
   // The narrowed structural list lets genuine liquid-staking candidates rank.
   assert.ok(top15.some((r) => r.slug === 'liquid-collective'), 'liquid-collective ranks in the top 15');
   assert.ok(top15.some((r) => r.slug === 'coinbase-wrapped-staked-eth'), 'coinbase-wrapped-staked-eth ranks in the top 15');
@@ -452,7 +457,7 @@ test('duplicate slugs in the snapshot are refused at parse time', () => {
   );
 });
 
-test('the cure is applied the same way at every age: no step at 1095 days', NEEDS_SEALED, () => {
+test('the cure sensitivity is applied the same way at every age: no step at 1095 days', NEEDS_SEALED, () => {
   const valuation = gateValuation(
     REAL.protocols.filter((p) => recordsToken(p) && p.mcap_usd !== null && p.mcap_usd > 0),
     REAL.as_of,
@@ -461,17 +466,20 @@ test('the cure is applied the same way at every age: no step at 1095 days', NEED
   assert.ok(odds.hazardUsed, 'the hazard path must be in use for this test to mean anything');
   // Score the same young protocol at 1094 vs 1096 days old: the smooth
   // cure curve moves a little; a step at the 3-year threshold would cliff.
+  // The no-cliff property belongs to the cured SENSITIVITY curve (the
+  // headline is uncured, so it has no plateau at all).
   const base = REAL.protocols.find((q) => q.slug === 'curvance');
   const asOfMs = Date.parse(`${REAL.as_of}T00:00:00Z`);
   const hazardAt = (age) => {
     const standin = { ...base, listed_at: new Date(asOfMs - age * 86_400_000).toISOString().slice(0, 10) };
-    return scoreProtocol(standin, valuation, odds, REAL.as_of).pLaunch;
+    return scoreProtocol(standin, valuation, odds, REAL.as_of).pLaunchCured;
   };
   const h1094 = hazardAt(1094);
   const h1096 = hazardAt(1096);
-  assert.ok(Math.abs(h1096 - h1094) < 0.01, `hazard cliffs at 3 years: ${h1094} -> ${h1096}`);
-  // And the young row's cured hazard sits below its uncured value by
-  // roughly the plateau factor (Curvance: 39.9% uncured -> 23.5% cured).
+  assert.ok(Math.abs(h1096 - h1094) < 0.01, `cured sensitivity cliffs at 3 years: ${h1094} -> ${h1096}`);
+  // And the young row's headline is the uncured hazard, with the cured
+  // value below it by roughly the plateau factor (Curvance: 39.9% headline
+  // -> 23.5% cured sensitivity).
   const curvance = REAL.protocols.find((q) => q.slug === 'curvance');
   const days = ageDays(REAL.as_of, curvance.listed_at);
   const rowAt = (age) => {
@@ -481,19 +489,23 @@ test('the cure is applied the same way at every age: no step at 1095 days', NEED
   const fT = predictLogistic(odds.fit, rowAt(Math.max(1, days)));
   const fT365 = predictLogistic(odds.fit, rowAt(Math.max(1, days) + 365));
   const uncured = conditionalHazard(fT, fT365, 1);
-  const cured = scoreProtocol(curvance, valuation, odds, REAL.as_of).pLaunch;
-  assert.ok(cured < uncured, `cured ${cured} must sit below uncured ${uncured}`);
-  assert.ok(Math.abs(cured - 0.235) < 0.01, `Curvance cured hazard ${cured} should be ~23.5%`);
+  const scored = scoreProtocol(curvance, valuation, odds, REAL.as_of);
+  assert.ok(scored.pLaunchCured < scored.pLaunch, `cured ${scored.pLaunchCured} must sit below headline ${scored.pLaunch}`);
+  assert.ok(Math.abs(scored.pLaunchCured - 0.235) < 0.01, `Curvance cured sensitivity ${scored.pLaunchCured} should be ~23.5%`);
+  assert.ok(Math.abs(scored.pLaunch - 0.399) < 0.01, `Curvance headline hazard ${scored.pLaunch} should be ~39.9% uncured`);
   assert.ok(Math.abs(uncured - 0.399) < 0.01, `Curvance uncured hazard ${uncured} should be ~39.9%`);
 });
 
-test('every set-aside row carries a finite fitted P(launch)', NEEDS_SEALED, () => {
+test('every set-aside row carries a finite fitted P(launch) and cured sensitivity', NEEDS_SEALED, () => {
   const radar = buildRadar(REAL);
   assert.equal(radar.inheritedToken.length, 18);
   assert.equal(radar.structuralNonLaunch.length, 86);
   for (const row of [...radar.inheritedToken, ...radar.structuralNonLaunch]) {
     assert.ok(Number.isFinite(row.p_launch), `${row.slug} has no fitted P(launch)`);
     assert.ok(row.p_launch >= 0.01 && row.p_launch <= 0.95, `${row.slug} P ${row.p_launch}`);
+    assert.ok(Number.isFinite(row.p_launch_cured), `${row.slug} has no fitted cured P(launch)`);
+    assert.ok(row.p_launch_cured >= 0.01 && row.p_launch_cured <= 0.95, `${row.slug} cured P ${row.p_launch_cured}`);
+    assert.ok(row.p_launch_cured <= row.p_launch + 1e-12, `${row.slug} cured P must sit at or below the headline`);
   }
   // The counts still reconcile with the old board size.
   assert.equal(radar.rows.length + radar.inheritedToken.length + radar.structuralNonLaunch.length, 342);
@@ -507,6 +519,20 @@ test('a watchlist slug missing from the snapshot is reported, never silently ski
   assert.ok(radar.rows.some((r) => r.slug === 'pre-0'), 'the present watchlist slug still ranks');
 });
 
+test('every board row carries a finite cured sensitivity at or below its headline P(launch)', NEEDS_SEALED, () => {
+  const radar = buildRadar(REAL);
+  for (const row of radar.rows) {
+    assert.ok(Number.isFinite(row.p_launch_cured), `${row.slug} has no cured sensitivity`);
+    assert.ok(row.p_launch_cured >= 0.01 && row.p_launch_cured <= 0.95, `${row.slug} cured P ${row.p_launch_cured}`);
+    assert.ok(row.p_launch_cured <= row.p_launch + 1e-12, `${row.slug} cured P must sit at or below the headline`);
+  }
+  // The headline is the uncured hazard: Curvance's headline is ~39.9%,
+  // not the 23.5% the cured column shows.
+  const curvance = radar.rows.find((r) => r.slug === 'curvance');
+  assert.ok(Math.abs(curvance.p_launch - 0.399) < 0.01, `Curvance headline ${curvance.p_launch}`);
+  assert.ok(Math.abs(curvance.p_launch_cured - 0.235) < 0.01, `Curvance cured ${curvance.p_launch_cured}`);
+});
+
 test('cure calibration on the temporal holdout is finite and the cured curve sits below the uncured curve', NEEDS_SEALED, () => {
   const odds = gateOdds(REAL.protocols, REAL.as_of);
   const cal = odds.audit.cureCalibration;
@@ -518,5 +544,7 @@ test('cure calibration on the temporal holdout is finite and the cured curve sit
     assert.ok(bucket.meanCure <= bucket.meanUncured + 1e-12, 'the cured curve must sit at or below the uncured curve');
   }
   assert.ok(Number.isFinite(cal.maeCure) && Number.isFinite(cal.maeUncured));
-  assert.ok(cal.maeCure > cal.maeUncured, 'the cure is conservative by construction, so its MAE is the larger one');
+  // The cured MAE being larger is WHY the cure is off in the headline:
+  // every modelling component must pass the temporal holdout to stay.
+  assert.ok(cal.maeCure > cal.maeUncured, 'the cure fails the holdout gate, so its MAE is the larger one');
 });

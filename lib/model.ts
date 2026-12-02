@@ -17,15 +17,25 @@
 //             is omitted from levels for outlier robustness and leaves all
 //             ranks unchanged; the smearing factor is reported as a
 //             diagnostic only.
-//   P_launch = 12-month conditional launch hazard from a cure/plateau
-//             survival curve: the L2 logistic fit of has_token over all
-//             758 protocols, scaled by an empirical mature-cohort plateau
-//             c < 1 (the tokenization rate of protocols older than 3 years),
-//             so cumulative incidence flattens near c and old holdouts
-//             collapse toward the 0.01 floor — under an explicitly stated
-//             stationarity assumption. If the age term fails its held-out
-//             gates, the calibrated peer-set tokenization propensity is
-//             used instead. Either way the choice is reported in the audit
+//   P_launch = 12-month conditional launch hazard from the L2 logistic
+//             fit of has_token over all 758 protocols: the fitted curve
+//             is a current-status survival curve, so the hazard is
+//             (F(t+365) - F(t)) / (1 - F(t)) under an explicitly stated
+//             stationarity assumption. The headline hazard is UNCURED
+//             (plateau c = 1): an earlier cure/plateau scaling (c = 0.791,
+//             the tokenization rate of protocols older than 3 years)
+//             was switched off because it fails the entry's own rule —
+//             every modelling component must pass the temporal holdout,
+//             and the cure-adjusted curve doubles holdout error (MAE
+//             0.167 cured vs 0.077 uncured, too low in every age bucket),
+//             because F(t) already estimates the observed share tokenized
+//             by age, never-launchers included, so scaling by c
+//             double-counts the never-launchers. The cured hazard is kept
+//             only as a disclosed sensitivity column (p_launch_cured),
+//             with the calibration table in the audit panel as the reason
+//             the cure is off. If the age term fails its held-out gates,
+//             the calibrated peer-set tokenization propensity is used
+//             instead. Either way the choice is reported in the audit
 //             panel.
 //
 // Before scoring, two snapshot-internal sets are set aside into audited
@@ -139,10 +149,10 @@ export interface OddsAudit {
   ece: number; // expected calibration error on out-of-fold predictions
   hazardUsed: boolean; // true when the age term survived with a positive slope
   ageSlope: number | null;
-  curePlateau: number; // empirical mature-cohort plateau c (1 = no cure applied)
+  curePlateau: number; // empirical mature-cohort plateau c (kept only as a sensitivity: the headline hazard uses c = 1)
   curePlateauN: number; // protocols older than 3 years the plateau was estimated from
   curePlateauTokenized: number; // of those, how many record a token
-  /** Cure-adjusted hazard calibration on the temporal holdout, by age bucket (null when it cannot run). */
+  /** Cure calibration on the temporal holdout, by age bucket (null when it cannot run). It is the evidence the cure is OFF in the headline: the cured curve's MAE is the larger one. */
   cureCalibration: CureCalibration | null;
   coefficients: { group: string; coefficient: number }[];
   terms: TermAudit[];
@@ -183,7 +193,7 @@ export interface ModelAudit {
     structuralExcluded: number; // non-watchlist custody/peg rows set aside, not ranked
     inheritedExcluded: number; // non-watchlist brand children set aside, not ranked
     watchlistMissing: string[]; // watchlist slugs absent from the snapshot entirely (a coverage failure, never silently skipped)
-    curePlateau: number; // mature-cohort plateau c used by the hazard (1 = no cure)
+    curePlateau: number; // mature-cohort plateau c (sensitivity only: the headline hazard uses c = 1, because the cure fails the temporal-holdout gate)
     ageFloorDate: string | null; // earliest recorded listed_at: the legacy-age floor
   };
 }
@@ -206,7 +216,8 @@ export interface RadarRow extends BoardRow {
   /** Non-null only for a watchlist row that a set-aside rule would have caught: the coverage exemption kept it ranked. */
   coverageBadge: string | null;
   // v4 decomposition, carried in data.js only (never in board.json):
-  p_launch: number;
+  p_launch: number; // headline: UNCURED hazard (c = 1)
+  p_launch_cured: number; // sensitivity only: the same hazard with the cure plateau applied; never the headline
   implied_mcap_usd: number; // peer-implied circulating market cap (V_hat)
   implied_mcap_lo_usd: number; // 80% prediction interval, low end
   implied_mcap_hi_usd: number; // 80% prediction interval, high end
@@ -248,6 +259,8 @@ export interface InheritedTokenRow {
   reason: string;
   /** The fitted P(launch) the row would carry — scored, never ranked — so the bucket is auditable. */
   p_launch: number;
+  /** The cured sensitivity of that P(launch) — same hazard, cure plateau applied; never the headline. */
+  p_launch_cured: number;
 }
 
 /** A recordsNoToken row set aside as a custodial/peg structural non-launcher. */
@@ -259,6 +272,8 @@ export interface StructuralRow {
   reason: string;
   /** The fitted P(launch) the row would carry — scored, never ranked — so the bucket is auditable. */
   p_launch: number;
+  /** The cured sensitivity of that P(launch) — same hazard, cure plateau applied; never the headline. */
+  p_launch_cured: number;
 }
 
 export interface Radar {
@@ -499,9 +514,10 @@ export function inheritedTokenRows(snapshot: Snapshot): InheritedTokenRow[] {
       brandToken: brand,
       parentSlugs,
       reason: `shares the distinctive brand token "${brand}" with tokenized ${parentSlugs.join(', ')} in the same snapshot, so it inherits existing-token status`,
-      // Unscored here: buildRadar fills p_launch from the fitted models.
+      // Unscored here: buildRadar fills p_launch and p_launch_cured from the fitted models.
       // NaN means no score was attached (the dashboard renders it as '—').
       p_launch: Number.NaN,
+      p_launch_cured: Number.NaN,
     });
   }
   out.sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
@@ -564,9 +580,10 @@ export function structuralBucketRows(snapshot: Snapshot, inheritedSlugs: Set<str
       category: p.category,
       tvl_usd: p.tvl_usd,
       reason: `category ${p.category} is a custodial/peg structural category: its TVL is pass-through deposits or custody, not a valid value basis for peer-TVL valuation — so the row is set aside, not a claim it will never launch`,
-      // Unscored here: buildRadar fills p_launch from the fitted models.
+      // Unscored here: buildRadar fills p_launch and p_launch_cured from the fitted models.
       // NaN means no score was attached (the dashboard renders it as '—').
       p_launch: Number.NaN,
+      p_launch_cured: Number.NaN,
     });
   }
   out.sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
@@ -574,31 +591,33 @@ export function structuralBucketRows(snapshot: Snapshot, inheritedSlugs: Set<str
 }
 
 // ---------------------------------------------------------------------------
-// Cure/plateau hazard. A plain logistic CDF forces cumulative token
-// incidence toward 100% at infinite age, which overstates the 1-year
-// forward hazard for multi-year holdouts. The cure form flattens
-// cumulative incidence near an empirical plateau c < 1 estimated from
-// the snapshot's own mature cohort (protocols older than 3 years):
+// Cure/plateau hazard — OFF in the headline, kept only as a sensitivity.
+// A plain logistic CDF forces cumulative token incidence toward 100%
+// at infinite age, which overstates the 1-year forward hazard for
+// multi-year holdouts. The cure form flattens cumulative incidence near
+// an empirical plateau c < 1 estimated from the snapshot's own mature
+// cohort (protocols older than 3 years):
 //   F_cure(t) = c * F(t)
 //   P(launch in 365d | tokenless at t) = (F_cure(t+365) - F_cure(t)) / (1 - F_cure(t))
 // As t grows, F_cure(t) -> c and the numerator -> 0, so old holdouts
 // collapse toward the 0.01 floor while young protocols are barely moved.
 // The 1095-day threshold feeds ONLY the plateau estimate: the cure is
-// applied the same way at every age, so there is no step at 3 years —
-// two otherwise identical rows a day apart on either side of it score
-// the same way, and every reported hazard is the cured value (a young
-// row's hazard falls by roughly the factor c from its uncured value).
-// Disclosure, stated in the audit panel and README too: F(t) comes from
-// the logistic fit on has_token, so it already estimates the observed
-// share tokenized by age t, never-launchers included. Multiplying by c
-// therefore scales an already-fitted curve rather than refitting it —
-// the cure-adjusted hazard is conservative by construction, and the
-// adjusted curve no longer matches the observed tokenization rate at
-// the ages actually observed (see cureCalibration in the odds audit).
-// The plateau estimate itself pools ages 3–5 years, so it is roughly a
-// lower bound on the true asymptote, and rows whose listing date was
-// imputed to the legacy-age floor land in the old cohort, which can
-// shift c. DefiLlama delisting dead tokenless projects biases it the
+// applied the same way at every age, so there is no step at 3 years.
+// BUT the cure is NOT the headline: F(t) comes from the logistic fit on
+// has_token, so it already estimates the observed share tokenized by age
+// t, never-launchers included. Multiplying by c therefore scales an
+// already-fitted curve rather than refitting it — it double-counts the
+// never-launchers. The cure calibration on the temporal holdout proves
+// it: the cured curve sits below the observed tokenization rate in every
+// age bucket and doubles holdout error (MAE 0.167 cured vs 0.077
+// uncured). The entry's own rule is that every modelling component must
+// pass the temporal holdout to stay, so the cure is switched off in the
+// headline (c = 1) and kept only as a disclosed sensitivity column
+// (p_launch_cured), with the calibration table in the audit panel as the
+// reason. The plateau estimate itself pools ages 3–5 years, so it is
+// roughly a lower bound on the true asymptote, and rows whose listing
+// date was imputed to the legacy-age floor land in the old cohort, which
+// can shift c. DefiLlama delisting dead tokenless projects biases it the
 // other way.
 // ---------------------------------------------------------------------------
 
@@ -1185,10 +1204,12 @@ export function oddsCv(
  * from each training cohort instead would silently switch the cure off
  * (c = 1) for the reverse split, whose young training cohort holds no
  * mature rows. Rows with no listing date are excluded (the temporal
- * splits drop undated rows). Expect the cured curve to sit BELOW the
- * observed rate by construction: F(t) already estimates the observed
- * share tokenized by age, so scaling by c < 1 double-shrinks it — the
- * calibration quantifies that conservatism instead of hiding it.
+ * splits drop undated rows). This table is the evidence the cure is OFF
+ * in the headline: the cured curve sits BELOW the observed rate in
+ * every age bucket, because F(t) already estimates the observed share
+ * tokenized by age — scaling by c < 1 double-shrinks it — so the cure
+ * fails the entry's own holdout gate (MAE 0.167 cured vs 0.077 uncured)
+ * and is kept only as a sensitivity column.
  * Returns null when no temporal split can run.
  */
 export function cureCalibration(
@@ -1689,7 +1710,8 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
 
 export interface ScoredProtocol {
   p: Protocol;
-  pLaunch: number;
+  pLaunch: number; // headline: UNCURED 12-month conditional hazard (c = 1)
+  pLaunchCured: number; // sensitivity only: the same hazard with the cure plateau applied (c < 1); never the headline
   vHat: number; // peer-implied circulating market cap, USD
   vLo: number;
   vHi: number;
@@ -1724,9 +1746,17 @@ export function termContributions(
 
 /**
  * Score one pre-token protocol. V_hat comes from the valuation ridge
- * (conditional median peer mcap); P(launch) is the 12-month conditional
- * hazard under the cure/plateau curve when the age term survived with a
- * positive slope, else the calibrated peer-set propensity.
+ * (conditional median peer mcap); P(launch) is the UNCURED 12-month
+ * conditional hazard when the age term survived with a positive slope,
+ * else the calibrated peer-set propensity. The cure plateau is applied
+ * only to the sensitivity column pLaunchCured: the cure fails the
+ * entry's own temporal-holdout gate (it doubles holdout MAE, 0.167 vs
+ * 0.077, and sits below the observed rate in every age bucket), so it
+ * is OFF in the headline — every modelling component must pass the
+ * holdout to stay. The denominator is floored away from zero and the
+ * result is checked for finiteness: when the logistic curve saturates
+ * (fT = fT365 = 1.0) the ratio is 0/0, and conditionalHazard returns 0
+ * instead of NaN (the caller clamps to the 0.01 floor).
  */
 export function scoreProtocol(
   p: Protocol,
@@ -1743,6 +1773,7 @@ export function scoreProtocol(
   const vLo = Math.max(1, tvl * Math.exp(yHat + valuation.pi80Lo));
   const vHi = Math.max(1, tvl * Math.exp(yHat + valuation.pi80Hi));
   let pLaunch: number;
+  let pLaunchCured: number;
   if (odds.hazardUsed) {
     const days = ageDays(asOf, p.listed_at);
     // A null listing date is a legacy protocol: use the fold's earliest
@@ -1765,19 +1796,26 @@ export function scoreProtocol(
     };
     const fT = predictLogistic(odds.fit, rowAt(ageForHazard));
     const fT365 = predictLogistic(odds.fit, rowAt(ageForHazard + 365));
-    // Cure/plateau hazard: cumulative incidence flattens near the
-    // mature-cohort plateau, so old holdouts collapse toward the floor.
-    pLaunch = conditionalHazard(fT, fT365, odds.curePlateau);
+    // Headline: the UNCURED hazard (plateau c = 1). The cured hazard is
+    // a sensitivity only — the cure scales an already-fitted curve
+    // rather than refitting it, so it double-counts the never-launchers
+    // and fails the temporal-holdout gate (see cureCalibration).
+    pLaunch = conditionalHazard(fT, fT365, 1);
+    pLaunchCured = conditionalHazard(fT, fT365, odds.curePlateau);
   } else {
     pLaunch = predictLogistic(odds.fit, designRow(p, odds.groups, odds.ctx));
+    // No hazard path, so no cure applies: the sensitivity equals the headline.
+    pLaunchCured = pLaunch;
   }
   // clamp() preserves NaN, so check finiteness explicitly first: a
   // non-finite hazard falls to the 0.01 floor, never to a NaN row.
   if (!Number.isFinite(pLaunch)) pLaunch = 0.01;
   pLaunch = clamp(pLaunch, 0.01, 0.95);
+  if (!Number.isFinite(pLaunchCured)) pLaunchCured = 0.01;
+  pLaunchCured = clamp(pLaunchCured, 0.01, 0.95);
   const valuationTerms = termContributions(p, valuation.groups, valuation.ctx, valuation.fit);
   const oddsTerms = termContributions(p, odds.groups, odds.ctx, odds.fit);
-  return { p, pLaunch, vHat, vLo, vHi, ev: pLaunch * vHat, valuationTerms, oddsTerms };
+  return { p, pLaunch, pLaunchCured, vHat, vLo, vHi, ev: pLaunch * vHat, valuationTerms, oddsTerms };
 }
 
 // ---------------------------------------------------------------------------
@@ -2239,10 +2277,11 @@ export function whyRanked(
       `Term contributions in log points: ${valTerms === '' ? 'intercept only' : valTerms}. This is a market-cap estimate, not an FDV — the snapshot carries no FDV.`,
   );
   const oddsMethod = hazardUsed
-    ? 'the 12-month conditional launch hazard under the cure/plateau curve — the probability of launching within 365 days, given still tokenless, cure-adjusted (cumulative incidence flattened near the mature-cohort plateau, so old holdouts score near the floor) and the stated stationarity assumption (cross-sectional cohorts are assumed to follow the same age-tokenization curve). Note the cure scales an already-fitted curve rather than refitting it: the logistic fit already estimates the observed share tokenized by age, never-launchers included, so the adjusted hazard is conservative by construction; the temporal-holdout cure calibration in the audit panel quantifies how far below the observed rate the adjusted curve sits'
+    ? 'the 12-month conditional launch hazard — the probability of launching within 365 days, given still tokenless, uncured (the cure shown as a sensitivity) — from the fitted logistic curve and the stated stationarity assumption (cross-sectional cohorts are assumed to follow the same age-tokenization curve). Note the cure/plateau scaling is OFF in the headline: it scales an already-fitted curve rather than refitting it, so it double-counts the never-launchers and fails the temporal-holdout gate (MAE 0.167 cured vs 0.077 uncured); the cured hazard is shown only as a sensitivity, and the temporal-holdout cure calibration in the audit panel is the reason'
     : 'the calibrated peer-set tokenization propensity itself, because the age term did not survive the held-out gates with a positive slope';
   why.push(
     `A launch is not certain: P(launch) = ${pct1(s.pLaunch)} comes from an L2 logistic fit of has_token over all ${totalCount} protocols, using ${oddsMethod}. ` +
+      `The cured sensitivity is ${pct1(s.pLaunchCured)}. ` +
       `Term contributions in log-odds points: ${oddsTerms === '' ? 'intercept only' : oddsTerms}. Peer-Median Implied EV is the product: ${pct1(s.pLaunch)} of ${usd(s.vHat)} is ${usd(s.ev)}. ` +
       `Homoscedastic Duan smearing is omitted from levels for outlier robustness and leaves all ranks unchanged.`,
   );
@@ -2357,6 +2396,7 @@ export function buildBoard(snapshot: Snapshot, valuation: ValuationModel, odds: 
       watchlist: watch.has(p.slug),
       coverageBadge,
       p_launch: s.pLaunch,
+      p_launch_cured: s.pLaunchCured,
       implied_mcap_usd: impliedMcap,
       implied_mcap_lo_usd: Math.round(s.vLo),
       implied_mcap_hi_usd: Math.round(s.vHi),
@@ -2423,7 +2463,11 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
   const bySlug = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   for (const row of [...inherited, ...structural]) {
     const p = bySlug.get(row.slug);
-    if (p !== undefined) row.p_launch = scoreProtocol(p, valuation, odds, snapshot.as_of).pLaunch;
+    if (p !== undefined) {
+      const scored = scoreProtocol(p, valuation, odds, snapshot.as_of);
+      row.p_launch = scored.pLaunch;
+      row.p_launch_cured = scored.pLaunchCured;
+    }
   }
   // Watchlist slugs absent from the snapshot entirely: a coverage
   // failure the run must report, never silently skip.
@@ -2435,7 +2479,7 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
   }).length;
   let nonFinite = 0;
   for (const row of rows) {
-    for (const v of [row.implied_value_usd, row.p_launch, row.implied_mcap_usd, row.implied_mcap_lo_usd, row.implied_mcap_hi_usd, row.est_airdrop_pool_usd, row.farmer_yield_bps]) {
+    for (const v of [row.implied_value_usd, row.p_launch, row.p_launch_cured, row.implied_mcap_usd, row.implied_mcap_lo_usd, row.implied_mcap_hi_usd, row.est_airdrop_pool_usd, row.farmer_yield_bps]) {
       if (!Number.isFinite(v)) nonFinite++;
     }
   }
@@ -2510,6 +2554,7 @@ export function boardIssue(rows: RadarRow[], snapshot: Snapshot): string | null 
     if (
       !Number.isFinite(row.implied_value_usd) ||
       !Number.isFinite(row.p_launch) ||
+      !Number.isFinite(row.p_launch_cured) ||
       !Number.isFinite(row.implied_mcap_usd) ||
       !Number.isFinite(row.implied_mcap_lo_usd) ||
       !Number.isFinite(row.implied_mcap_hi_usd) ||
@@ -2519,6 +2564,7 @@ export function boardIssue(rows: RadarRow[], snapshot: Snapshot): string | null 
       return `non-finite v4 field at ${row.slug}`;
     }
     if (row.p_launch < 0.01 || row.p_launch > 0.95) return `p_launch outside [0.01, 0.95] at ${row.slug}`;
+    if (row.p_launch_cured < 0.01 || row.p_launch_cured > 0.95) return `p_launch_cured outside [0.01, 0.95] at ${row.slug}`;
     if (row.implied_mcap_usd < row.implied_value_usd) return `implied mcap below implied value at ${row.slug}`;
     if (row.farm_steps.length < 3 || row.farm_steps.length > 12) return `farm plan length out of range at ${row.slug}`;
     for (const step of row.farm_steps) {

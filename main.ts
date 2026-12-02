@@ -125,10 +125,10 @@ const setAsideRows = [
 const setAsideMd = [
   '# Set aside — not ranked as fresh launches',
   '',
-  'Every recordsNoToken row the board set aside, ranked by the fitted P(launch) it would have carried (the probability of launching within 365 days, given still tokenless, cure-adjusted). The reason a row is set aside is its TVL basis — pass-through deposits or custody, not a valid value basis for peer-TVL valuation — never a claim it will never launch. Watchlist rows are never set aside. The structural bucket is a hand-coded category rule, not a gated model term.',
+  'Every recordsNoToken row the board set aside, ranked by the fitted P(launch) it would have carried (the probability of launching within 365 days, given still tokenless, uncured — the cure shown as a sensitivity). The reason a row is set aside is its TVL basis — pass-through deposits or custody, not a valid value basis for peer-TVL valuation — never a claim it will never launch. Watchlist rows are never set aside. The structural bucket is a hand-coded category rule, not a gated model term. The cured P is a sensitivity only: the cure scales an already-fitted curve rather than refitting it, so it double-counts the never-launchers and fails the temporal-holdout gate (MAE 0.167 cured vs 0.077 uncured) — that is why it is off in the headline.',
   '',
-  '| # | Protocol | Category | Bucket | P(launch) | Rule / reason |',
-  '|---:|---|---|---|---:|---|',
+  '| # | Protocol | Category | Bucket | P(launch) | Cured P (sensitivity) | Rule / reason |',
+  '|---:|---|---|---|---:|---:|---|',
   ...setAsideRows.map((r, i) => {
     // The rule column carries the row-specific reason in full: for an
     // inherited row, the brand token and its tokenized parents; for a
@@ -140,7 +140,8 @@ const setAsideMd = [
         ? `inherited-token: brand "${r.brandToken}" <- ${(r as { parentSlugs: string[] }).parentSlugs.join(', ')}`
         : `structural: category ${r.category ?? 'Unclassified'} (pass-through TVL)`;
     const p = Number.isFinite(r.p_launch) ? `${(r.p_launch * 100).toFixed(1)}%` : '—';
-    return `| ${i + 1} | ${r.slug} | ${r.category ?? 'Unclassified'} | ${r.bucket} | ${p} | ${rule} |`;
+    const pc = Number.isFinite(r.p_launch_cured) ? `${(r.p_launch_cured * 100).toFixed(1)}%` : '—';
+    return `| ${i + 1} | ${r.slug} | ${r.category ?? 'Unclassified'} | ${r.bucket} | ${p} | ${pc} | ${rule} |`;
   }),
   '',
 ].join('\n');
@@ -182,7 +183,7 @@ process.stdout.write(
     `${radar.audit.integrity.watchlistMissing.length} watchlist slugs missing from the snapshot)\n` +
     `token launch radar (model v4): valuation ridge on ${valAudit.nTrain} peers kept [${keptVal}] ` +
     `(held-out RMSE ${valAudit.test1Rmse.toFixed(3)} / ${valAudit.test2Rmse.toFixed(3)} vs baseline ${valAudit.baselineTest1Rmse.toFixed(3)} / ${valAudit.baselineTest2Rmse.toFixed(3)}); ` +
-    `odds logistic on ${oddsAudit.nTrain} kept [${keptOdds}] (log-loss ${oddsAudit.test1LogLoss.toFixed(3)} / ${oddsAudit.test2LogLoss.toFixed(3)}, hazard ${oddsAudit.hazardUsed ? 'used' : 'not used'}, cure plateau ${oddsAudit.curePlateau.toFixed(3)})\n` +
+    `odds logistic on ${oddsAudit.nTrain} kept [${keptOdds}] (log-loss ${oddsAudit.test1LogLoss.toFixed(3)} / ${oddsAudit.test2LogLoss.toFixed(3)}, hazard ${oddsAudit.hazardUsed ? 'used' : 'not used'}, cure plateau ${oddsAudit.curePlateau.toFixed(3)} — sensitivity only, headline uncured)\n` +
     `token launch radar (model v4): #1 is ${top.name} at ${grouped(top.implied_value_usd)} Peer-Median Implied EV ` +
     `(P(launch) ${(top.p_launch * 100).toFixed(1)}%, peer-implied market cap ${grouped(top.implied_mcap_usd)}); ` +
     `board.json, data.js, dashboard/ (${pageFiles.length} files), screenshots/ (${shots.length}) and dossier.json written to ${outDir}\n`,

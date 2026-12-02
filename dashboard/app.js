@@ -185,11 +185,13 @@
     var excludedRows = inherited.map(function (p) {
       return { slug: p.slug, p: pOf(p), html: '<tr><td><span class="name">' + esc(p.name) + '</span></td><td>Inherited token</td><td>' +
         esc(p.category || '—') + '</td><td class="num">' + compact(p.tvl_usd) + '</td><td class="num">' +
-        (finite(p.p_launch) ? (p.p_launch * 100).toFixed(1) + '%' : '—') + '</td><td>' + esc(p.reason) + '</td></tr>' };
+        (finite(p.p_launch) ? (p.p_launch * 100).toFixed(1) + '%' : '—') + '</td><td class="num">' +
+        (finite(p.p_launch_cured) ? (p.p_launch_cured * 100).toFixed(1) + '%' : '—') + '</td><td>' + esc(p.reason) + '</td></tr>' };
     }).concat(structural.map(function (p) {
       return { slug: p.slug, p: pOf(p), html: '<tr><td><span class="name">' + esc(p.name) + '</span></td><td>Structural custody/peg</td><td>' +
         esc(p.category || '—') + '</td><td class="num">' + compact(p.tvl_usd) + '</td><td class="num">' +
-        (finite(p.p_launch) ? (p.p_launch * 100).toFixed(1) + '%' : '—') + '</td><td>' + esc(p.reason) + '</td></tr>' };
+        (finite(p.p_launch) ? (p.p_launch * 100).toFixed(1) + '%' : '—') + '</td><td class="num">' +
+        (finite(p.p_launch_cured) ? (p.p_launch_cured * 100).toFixed(1) + '%' : '—') + '</td><td>' + esc(p.reason) + '</td></tr>' };
     }));
     excludedRows.sort(function (a, b) { return (b.p - a.p) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0); });
     excludedBody.innerHTML = excludedRows.map(function (r) { return r.html; }).join('');
@@ -229,11 +231,11 @@
       '. Out-of-fold calibration error (ECE) ' + (finite(o.ece) ? o.ece.toFixed(3) : '—') +
       '. ' + (o.hazardUsed
         ? 'The age term survived with a positive slope (' + (o.ageSlope === null ? '—' : o.ageSlope.toFixed(2)) +
-          '), so P(launch) is the 12-month conditional hazard under the cure/plateau curve (plateau c = ' +
+          '), so P(launch) is the UNCURED 12-month conditional hazard (plateau c = 1) under the stated stationarity assumption. ' +
+          'P(launch) means the probability of launching within 365 days, given still tokenless, uncured (cure shown as sensitivity). ' +
+          'The cure/plateau scaling (c = ' +
           (finite(o.curePlateau) ? o.curePlateau.toFixed(3) : '—') + ' from ' + o.curePlateauN +
-          ' protocols older than 3 years) and the stated stationarity assumption. ' +
-          'P(launch) means the probability of launching within 365 days, given still tokenless, cure-adjusted. ' +
-          'Note the cure scales an already-fitted curve rather than refitting it: the logistic fit already estimates the observed share tokenized by age, never-launchers included, so the adjusted hazard is conservative by construction.'
+          ' protocols older than 3 years) is OFF in the headline: it scales an already-fitted curve rather than refitting it — the logistic fit already estimates the observed share tokenized by age, never-launchers included — so it double-counts the never-launchers and fails the temporal-holdout gate. The cured hazard is shown only as a sensitivity column.'
         : 'The age term did not survive with a positive slope, so P(launch) is the calibrated peer-set propensity directly.') +
       '</p>' +
       (o.cureCalibration && Array.isArray(o.cureCalibration.buckets)
@@ -244,7 +246,7 @@
               (b.meanCure * 100).toFixed(1) + '%, uncured ' + (b.meanUncured * 100).toFixed(1) + '%';
           }).join('; ') +
           '. Mean absolute error: cured ' + o.cureCalibration.maeCure.toFixed(3) + ' vs uncured ' + o.cureCalibration.maeUncured.toFixed(3) +
-          ' — the cure-adjusted curve sits below the observed rate by construction, most of all at young ages, so the adjusted hazard is a conservative reading, not a calibrated forecast.</p>'
+          ' — the cured curve sits below the observed rate in every age bucket because the cure double-counts the never-launchers, so the cure fails the entry’s own holdout gate and is OFF in the headline; the cured P is shown only as a sensitivity.</p>'
         : '<p>Cure calibration is not available on this snapshot.</p>') +
       termTable(o.terms, 'Test 1 log-loss', 'Test 2 log-loss') +
       '<h3>Integrity checks</h3><ul class="checks">' +
@@ -256,7 +258,7 @@
       '<li>' + g.tokenizedInRank + ' tokenized rows inside the pre-token rank (must be 0).</li>' +
       '<li>' + (finite(g.structuralExcluded) ? g.structuralExcluded : 0) + ' non-watchlist rows in custodial/peg structural categories set aside (audited bucket, not ranked).</li>' +
       '<li>' + (finite(g.inheritedExcluded) ? g.inheritedExcluded : 0) + ' non-watchlist rows inherit an existing token from a tokenized parent brand in the same snapshot (audited bucket, not ranked).</li>' +
-      '<li>Cure plateau c = ' + (finite(g.curePlateau) ? g.curePlateau.toFixed(3) : '—') + '; a null listed_at is imputed to the earliest recorded listing date' + (g.ageFloorDate ? ' (' + esc(g.ageFloorDate) + ')' : '') + ', never to the median age.</li>' +
+      '<li>Cure plateau c = ' + (finite(g.curePlateau) ? g.curePlateau.toFixed(3) : '—') + ' (sensitivity only — the headline P(launch) is uncured, because the cure fails the temporal-holdout gate); a null listed_at is imputed to the earliest recorded listing date' + (g.ageFloorDate ? ' (' + esc(g.ageFloorDate) + ')' : '') + ', never to the median age.</li>' +
       '<li>' + g.mcapAnomalies + ' snapshot rows with mcap_usd &gt; 0 but no token identifiers (anomalies, counted as tokenized).</li>' +
       '<li>' + g.nonFiniteOutputs + ' non-finite outputs (must be 0).</li>' +
       '<li>Fold splits deterministic (fixed seed 20261114); all preprocessing fitted inside each training fold.</li>' +
@@ -266,6 +268,7 @@
       'Token odds are a cross-sectional peer propensity (or a stationary-hazard transform of it), subject to survivorship bias and cohort effects. ' +
       'Market-cap values are peer-implied medians with a wide 80% interval; the residual RMSE above 2 log points means a typical peer is mispriced several-fold. ' +
       'The structural bucket is a hand-coded category rule that never went through the held-out gates, and its set-aside reason is the TVL basis (pass-through deposits/custody), not a claim a row will never launch; Liquid Staking, Liquid Restaking and Cross Chain Bridge rows rank on the board. ' +
+      'Three top-board rows carry a known limitation the snapshot cannot catch: USDD (its parent ecosystem TRON already has TRX), Bittensor dTAO (TAO), and coinbase-wrapped-staked-eth (a custody wrapper from a public company, outside the structural categories) — they are left in rather than hand-pruned, to avoid untested rules. ' +
       'Watchlist rows are exempt from both set-aside rules, so a watchlist row sitting high on the board is partly a coverage fact, not model validation — the count of watchlist rows in the top 50 is reported as coverage, never as evidence of quality. ' +
       'Farm yields assume a 5–10% user allocation of the implied market cap and are a proxy, not a promise.</p>';
     host.innerHTML = html;
@@ -284,7 +287,8 @@
     var age = r.listed_at ? 'tracked since ' + r.listed_at : 'unrecorded — age imputed to the earliest recorded listing date (pre-backfill floor)';
     var stats = [
       [full(r.implied_value_usd), 'Peer-Median Implied EV'],
-      [(r.p_launch * 100).toFixed(1) + '%', 'P(launch) within 365 days, given still tokenless, cure-adjusted'],
+      [(r.p_launch * 100).toFixed(1) + '%', 'P(launch) within 365 days, given still tokenless (uncured; cure shown as sensitivity)'],
+      [(finite(r.p_launch_cured) ? (r.p_launch_cured * 100).toFixed(1) + '%' : '—'), 'Cured P — sensitivity only (the cure is off in the headline)'],
       [full(r.implied_mcap_usd), 'peer-implied market cap'],
       [full(r.implied_mcap_lo_usd) + ' – ' + full(r.implied_mcap_hi_usd), '80% prediction interval'],
       [compact(r.tvl_usd), 'total value locked'],
