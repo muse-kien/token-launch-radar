@@ -309,3 +309,51 @@ test('the watchlist filter hash route checks the watchlist box and filters', () 
   assert.ok(!elements.get('board-body').innerHTML.includes('Second'), 'non-watchlist rows are filtered out');
   assert.equal(elements.get('row-count').textContent, '1 of 2 protocols');
 });
+
+test('the integrity strip prints the full accounting when the parts sum to the snapshot total', () => {
+  const radar = {
+    counts: counts({ protocols: 10, pre_token: 3, live: 6 }),
+    rows: [row(), row({ slug: 'second', name: 'Second', rank: 2 }), row({ slug: 'third', name: 'Third', rank: 3 })],
+    live: [],
+    tokenizedWatchlist: [],
+    inheritedToken: [
+      { slug: 'child-one', name: 'Child One', category: 'Liquid Staking', tvl_usd: 100_000_000, brandToken: 'parent', parentSlugs: ['parent'], reason: 'shares the distinctive brand token "parent" with tokenized parent' },
+    ],
+    structuralNonLaunch: [],
+    audit: audit(),
+  };
+  const { elements } = boot(radar);
+  const strip = elements.get('integrity').innerHTML;
+  assert.match(strip, /10 protocols in the snapshot = 6 already tokenized/);
+  assert.match(strip, /3 ranked on this board \+ 1 set aside \(1 inherited-token, 0 structural\)/);
+  assert.match(strip, /10 of 10 accounted for; nothing is silently dropped/);
+});
+
+test('the integrity strip reports a mismatch instead of a false sum when the parts disagree', () => {
+  const radar = {
+    counts: counts({ protocols: 999, pre_token: 1, live: 416 }),
+    rows: [row()],
+    live: [],
+    tokenizedWatchlist: [],
+    audit: audit(),
+  };
+  const { elements } = boot(radar);
+  assert.match(elements.get('integrity').innerHTML, /ACCOUNTING MISMATCH/);
+});
+
+test('disclosed-limitation rows carry a badge on the board and a note in the detail view', () => {
+  const radar = {
+    counts: counts(),
+    rows: [row({ slug: 'usdd', name: 'USDD' }), row({ slug: 'plain', name: 'Plain', rank: 2, watchlist: false })],
+    live: [],
+    tokenizedWatchlist: [],
+    audit: audit(),
+  };
+  const { elements } = boot(radar);
+  const body = elements.get('board-body').innerHTML;
+  assert.equal((body.match(/Disclosed limitation/g) || []).length, 1, 'exactly the disclosed row is badged');
+  const usdd = boot(radar, { hash: '#/detail/usdd' });
+  assert.match(usdd.elements.get('detail').innerHTML, /Known limitation, disclosed: its parent ecosystem TRON already has TRX/);
+  const plain = boot(radar, { hash: '#/detail/plain' });
+  assert.ok(!plain.elements.get('detail').innerHTML.includes('Known limitation, disclosed'), 'an undisclosed row carries no note');
+});

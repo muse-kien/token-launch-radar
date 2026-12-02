@@ -42,6 +42,8 @@
       'Run “node main.ts” to generate it from the snapshot, then reload this page.';
     var stats = el('stats');
     if (stats) stats.innerHTML = '<div class="stat"><b>Data unavailable</b><span>' + esc(note) + '</span></div>';
+    var strip = el('integrity');
+    if (strip) strip.innerHTML = '';
     var empty = el('board-empty');
     if (empty) { empty.hidden = false; empty.textContent = note; }
     var count = el('row-count');
@@ -67,6 +69,19 @@
   var bySlug = {};
   rows.forEach(function (r) { bySlug[r.slug] = r; });
 
+  // The four top-board rows whose known limitation the snapshot cannot
+  // catch (also stated in the footer method note, the audit panel and
+  // the README). Display only: the badge and the detail note render
+  // from this map; no slug here influences any score, rank or figure —
+  // the model never sees it. Keyed by slug because the rows themselves
+  // are generated data and stay untouched.
+  var DISCLOSED_LIMITATIONS = {
+    'usdd': 'its parent ecosystem TRON already has TRX',
+    'bittensor-dtao': 'its parent ecosystem Bittensor already has TAO',
+    'coinbase-wrapped-staked-eth': 'it is a custody wrapper from a public company (Coinbase), outside the structural categories',
+    'figure-markets-prime': 'its parent, Figure Technologies, is a publicly listed company',
+  };
+
   var state = { sort: 'rank', category: '', chain: '', watch: false, hideLow: false, query: '' };
 
   // ---- header stats --------------------------------------------------------
@@ -79,7 +94,7 @@
     var wl = rows.filter(function (r) { return r.watchlist; }).length;
     var items = [
       [String(R.counts.protocols), 'protocols in the snapshot'],
-      [String(R.counts.pre_token), 'record no token — ranked here'],
+      [String(R.counts.pre_token), 'ranked on this board'],
       [String(wl) + ' / ' + R.counts.watchlist, 'watchlist protocols covered'],
       [compact(top.implied_value_usd), 'top Peer-Median Implied EV: ' + top.name],
     ];
@@ -135,6 +150,7 @@
     el('board-body').innerHTML = list.map(function (r) {
       var badges = (r.watchlist ? ' <span class="wl">Watchlist</span>' : '') +
         (r.coverageBadge ? ' <span class="coverage">' + esc(r.coverageBadge) + '</span>' : '') +
+        (DISCLOSED_LIMITATIONS[r.slug] ? ' <span class="disclosed">Disclosed limitation</span>' : '') +
         (r.low_capital_efficiency ? ' <span class="low-eff">Skip for small size</span>' : '');
       return '<tr tabindex="0" data-slug="' + esc(r.slug) + '">' +
         '<td class="rank">' + esc(String(r.rank)) + '</td>' +
@@ -196,6 +212,29 @@
     excludedRows.sort(function (a, b) { return (b.p - a.p) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0); });
     excludedBody.innerHTML = excludedRows.map(function (r) { return r.html; }).join('');
   }
+
+  // ---- integrity strip -------------------------------------------------------
+  // The full accounting of the snapshot in one line, computed from the
+  // same data the page renders: tokenized + ranked + set aside must
+  // equal the snapshot total. If a future snapshot ever breaks the
+  // equation, the strip prints the mismatch instead of a false sum.
+  (function integrityStrip() {
+    var host = el('integrity');
+    if (!host) return;
+    var setAside = inherited.length + structural.length;
+    var accounted = R.counts.live + rows.length + setAside;
+    var nValPeers = audit && audit.valuation && finite(audit.valuation.nTrain) ? audit.valuation.nTrain : '—';
+    var equation = R.counts.protocols + ' protocols in the snapshot = ' +
+      R.counts.live + ' already tokenized (the peer record — ' + nValPeers + ' with market caps fit the valuation) + ' +
+      rows.length + ' ranked on this board + ' + setAside + ' set aside (' +
+      inherited.length + ' inherited-token, ' + structural.length +
+      ' structural), each shown below with its reason';
+    host.innerHTML = '<b>Integrity</b><span>' + esc(equation) + ' — ' +
+      (accounted === R.counts.protocols
+        ? accounted + ' of ' + R.counts.protocols + ' accounted for; nothing is silently dropped.'
+        : 'ACCOUNTING MISMATCH: the parts sum to ' + accounted + ', not ' + R.counts.protocols + '.') +
+      '</span>';
+  })();
 
   // ---- audit panel -----------------------------------------------------------
   function termTable(terms, metric1, metric2) {
@@ -268,7 +307,7 @@
       'Token odds are a cross-sectional peer propensity (or a stationary-hazard transform of it), subject to survivorship bias and cohort effects. ' +
       'Market-cap values are peer-implied medians with a wide 80% interval; the residual RMSE above 2 log points means a typical peer is mispriced several-fold. ' +
       'The structural bucket is a hand-coded category rule that never went through the held-out gates, and its set-aside reason is the TVL basis (pass-through deposits/custody), not a claim a row will never launch; Liquid Staking, Liquid Restaking and Cross Chain Bridge rows rank on the board. ' +
-      'Three top-board rows carry a known limitation the snapshot cannot catch: USDD (its parent ecosystem TRON already has TRX), Bittensor dTAO (TAO), and coinbase-wrapped-staked-eth (a custody wrapper from a public company, outside the structural categories) — they are left in rather than hand-pruned, to avoid untested rules. ' +
+      'Four top-board rows carry a known limitation the snapshot cannot catch: USDD (its parent ecosystem TRON already has TRX), Bittensor dTAO (TAO), coinbase-wrapped-staked-eth (a custody wrapper from a public company, outside the structural categories), and Figure Markets Prime (its parent, Figure Technologies, is a publicly listed company) — they are left in rather than hand-pruned, to avoid untested rules. ' +
       'Watchlist rows are exempt from both set-aside rules, so a watchlist row sitting high on the board is partly a coverage fact, not model validation — the count of watchlist rows in the top 50 is reported as coverage, never as evidence of quality. ' +
       'Farm yields assume a 5–10% user allocation of the implied market cap and are a proxy, not a promise.</p>';
     host.innerHTML = html;
@@ -310,6 +349,10 @@
       (r.coverageBadge ? '<span class="coverage">' + esc(r.coverageBadge) + '</span>' : '') +
       (r.low_capital_efficiency ? '<span class="low-eff">Skip for small size</span>' : '') +
       '<span class="rankline">#' + esc(String(r.rank)) + ' · ' + esc(r.category || 'Unclassified') + ' · ' + esc(r.slug) + '</span></div>' +
+      (DISCLOSED_LIMITATIONS[r.slug]
+        ? '<p class="limit-note">Known limitation, disclosed: ' + esc(DISCLOSED_LIMITATIONS[r.slug]) +
+          ' — a fact the snapshot cannot catch. This row is left ranked rather than hand-pruned, to avoid untested rules; the same disclosure sits in the footer method note and the audit panel.</p>'
+        : '') +
       '<div class="detail-grid">' + stats.map(function (s) {
         return '<div class="dstat"><b>' + esc(s[0]) + '</b><span>' + esc(s[1]) + '</span></div>';
       }).join('') + '</div>' +

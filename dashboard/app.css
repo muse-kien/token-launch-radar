@@ -71,6 +71,24 @@ body {
 }
 .stat span { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: #b9c8ba; }
 
+.integrity {
+  margin-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+  padding-top: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #cfdccf;
+  font-variant-numeric: tabular-nums;
+}
+.integrity:empty { display: none; }
+.integrity b {
+  color: #e8b25f;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-size: 11px;
+  margin-right: 8px;
+}
+
 main.wrap { padding-top: 24px; padding-bottom: 8px; }
 
 .controls {
@@ -174,6 +192,24 @@ td.implied { font-weight: 700; font-variant-numeric: tabular-nums; }
   border-radius: 999px;
   padding: 2px 8px;
   white-space: nowrap;
+}
+.disclosed {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  color: #7a4a12;
+  background: #fdf3e0;
+  border: 1px dashed #c98f2d;
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.limit-note {
+  border: 1px dashed #c98f2d;
+  background: #fdf3e0;
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  font-size: 14px;
 }
 
 .empty { padding: 24px 4px; color: var(--muted); }
