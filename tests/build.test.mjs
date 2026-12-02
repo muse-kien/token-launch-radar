@@ -30,7 +30,7 @@ test(
         encoding: 'utf8',
         timeout: 55_000,
       });
-      assert.match(stdout, /238 ranked/);
+      assert.match(stdout, /226 ranked/);
       assert.match(stdout, /model v4/);
 
       // The hand-in itself.
@@ -44,7 +44,7 @@ test(
 
       // The board honours the gate's shape.
       const board = JSON.parse(readFileSync(join(out, 'board.json'), 'utf8'));
-      assert.equal(board.rows.length, 238);
+      assert.equal(board.rows.length, 226);
       assert.equal(board.rows[0].rank, 1);
       assert.ok(board.rows.every((r) => Number.isInteger(r.implied_value_usd) && r.implied_value_usd > 0));
       assert.ok(board.rows.every((r) => r.farm_steps.length >= 3 && r.farm_steps.length <= 12));
@@ -52,7 +52,7 @@ test(
       // data.js actually carries the radar the page boots from, v4 fields included.
       const data = readFileSync(join(out, 'data.js'), 'utf8');
       assert.ok(data.startsWith('window.RADAR='), 'data.js assigns window.RADAR');
-      assert.match(data, /"pre_token":238/);
+      assert.match(data, /"pre_token":226/);
       assert.match(data, /"implied_mcap_usd"/, 'v4 rows carry the peer-implied market cap');
       assert.match(data, /"tokenizedWatchlist"/, 'v4 carries the tokenized-watchlist section');
       assert.match(data, /"inheritedToken"/, 'v4 fix-up carries the inherited-token bucket');
@@ -61,7 +61,7 @@ test(
 
       // The set-aside file holds every set-aside row, ranked by P(launch).
       const setAside = readFileSync(join(out, 'dashboard', 'set-aside.md'), 'utf8');
-      assert.equal((setAside.match(/^\| \d+ \|/gm) ?? []).length, 104, '18 inherited + 86 structural rows in set-aside.md');
+      assert.equal((setAside.match(/^\| \d+ \|/gm) ?? []).length, 116, '18 inherited + 98 structural rows in set-aside.md');
       assert.match(setAside, /wbtc/);
 
       // The dashboard source stays inside the dossier's 64 KiB text budget.

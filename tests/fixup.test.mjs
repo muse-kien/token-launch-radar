@@ -15,7 +15,7 @@ import {
   gateOdds, gateValuation, groupColumns, homeChain, inheritedTokenRows,
   isStructuralNonLauncher, parseSnapshot, predictLogistic, designRow,
   recordsNoToken, recordsToken, scoreProtocol, signedLogChange,
-  structuralBucketRows, STRUCTURAL_CATEGORIES,
+  structuralBucketRows, structuralRule, STRUCTURAL_CATEGORIES,
 } from '../lib/model.ts';
 import { resolveSnapshot, SKIP_NO_SNAPSHOT } from './snapshot.mjs';
 
@@ -156,7 +156,8 @@ test('inheritance exempts watchlist rows: a watchlist child stays on the board',
   assert.ok(radar.rows.some((r) => r.slug === 'zorblax-staking'));
 });
 
-// --- A3: structural custody/peg bucket (category column only) ---------------
+// --- A3: structural bucket (category column; v6 adds the brief's own
+// name tests and the listed-parent brand list) ------------------------------
 
 test('CEX and bridge rows are set aside as structural non-launchers; liquid-staking rows now rank', () => {
   const cex = protocol({ slug: 'central-exchange', name: 'Central Exchange', category: 'CEX' });
@@ -192,6 +193,71 @@ test('the structural bucket exempts watchlist rows', () => {
   const snap = parseSnapshot(snapshotOf(fittableField([cex]), ['central-exchange']));
   assert.equal(structuralBucketRows(snap).length, 0);
   assert.ok(buildRadar(snap).rows.some((r) => r.slug === 'central-exchange'));
+});
+
+// --- A3b: v6 structural tests (2026-12-02) — the brief's own product
+// tests plus the listed-parent brand list. Synthetic rows use invented
+// brands, except where the rule's own domain is a real name (an
+// exchange prefix, the listed brand): there the row is invented and
+// only the rule's trigger word is real.
+
+test('v6: a name declaring a wrapped/staked claim is a derivative product, whatever its category', () => {
+  const staked = protocol({ slug: 'zorblax-staked-sol', name: 'Zorblax Staked SOL', category: 'Liquid Staking' });
+  const wrapped = protocol({ slug: 'zorblax-wrapped-eth', name: 'Zorblax Wrapped ETH', category: 'Lending' });
+  const stakingService = protocol({ slug: 'zorblax-staking', name: 'Zorblax Staking', category: 'Liquid Staking' });
+  const plainLst = protocol({ slug: 'zorblax-lst', name: 'Zorblax LST', category: 'Liquid Staking' });
+  assert.equal(structuralRule(staked)?.kind, 'derivative-name');
+  assert.equal(structuralRule(wrapped)?.kind, 'derivative-name');
+  // The activity word "staking" names a service, not a claim on a
+  // traded asset: it does not trip the test. Neither does an LST
+  // brand that declares nothing.
+  assert.equal(structuralRule(stakingService), null);
+  assert.equal(structuralRule(plainLst), null);
+  const snap = parseSnapshot(snapshotOf(fittableField([staked, wrapped, stakingService, plainLst])));
+  const bucket = structuralBucketRows(snap);
+  assert.deepEqual(bucket.map((r) => r.slug), ['zorblax-staked-sol', 'zorblax-wrapped-eth']);
+  assert.ok(bucket.every((r) => r.rule === 'derivative-name'));
+  const radar = buildRadar(snap);
+  assert.ok(!radar.rows.some((r) => r.slug === 'zorblax-staked-sol'));
+  assert.ok(radar.rows.some((r) => r.slug === 'zorblax-staking'), 'a staking service still ranks');
+  assert.ok(radar.rows.some((r) => r.slug === 'zorblax-lst'), 'a plainly named LST still ranks');
+});
+
+test('v6: a name beginning with an exchange name is that exchange\'s product', () => {
+  const exch = protocol({ slug: 'kraken-vault', name: 'Kraken Vault', category: 'Yield' });
+  const notExch = protocol({ slug: 'krakenish-vault', name: 'Krakenish Vault', category: 'Yield' });
+  assert.equal(structuralRule(exch)?.kind, 'exchange-product');
+  // Whole-word match: a brand that merely starts with the same
+  // letters is not the exchange.
+  assert.equal(structuralRule(notExch), null);
+  const snap = parseSnapshot(snapshotOf(fittableField([exch, notExch])));
+  assert.deepEqual(structuralBucketRows(snap).map((r) => r.slug), ['kraken-vault']);
+});
+
+test('v6: a listed-parent brand is set aside, and the watchlist exemption still wins', () => {
+  const prime = protocol({ slug: 'figure-test-prime', name: 'Figure Test Prime', category: 'Lending' });
+  assert.equal(structuralRule(prime)?.kind, 'listed-parent');
+  assert.match(structuralRule(prime)?.reason ?? '', /Figure Technologies/);
+  const snap = parseSnapshot(snapshotOf(fittableField([prime])));
+  assert.deepEqual(structuralBucketRows(snap).map((r) => r.slug), ['figure-test-prime']);
+  // The same row on the watchlist stays ranked and is badged instead:
+  // the gate requires every watchlist protocol among the board's rows.
+  const watched = parseSnapshot(snapshotOf(fittableField([prime]), ['figure-test-prime']));
+  assert.equal(structuralBucketRows(watched).length, 0);
+  const radar = buildRadar(watched);
+  const row = radar.rows.find((r) => r.slug === 'figure-test-prime');
+  assert.ok(row, 'a watchlist listed-parent row stays ranked');
+  assert.match(row.coverageBadge ?? '', /structural/);
+});
+
+test('v6: a watchlist derivative name stays ranked under a coverage badge', () => {
+  const staked = protocol({ slug: 'zorblax-staked-sol', name: 'Zorblax Staked SOL', category: 'Liquid Staking' });
+  const snap = parseSnapshot(snapshotOf(fittableField([staked]), ['zorblax-staked-sol']));
+  assert.equal(structuralBucketRows(snap).length, 0, 'watchlist rows are never set aside');
+  const radar = buildRadar(snap);
+  const row = radar.rows.find((r) => r.slug === 'zorblax-staked-sol');
+  assert.ok(row, 'the watchlist derivative row stays ranked');
+  assert.match(row.coverageBadge ?? '', /structural/);
 });
 
 test('every structural category is a category-column value, never a name list', () => {
@@ -417,18 +483,32 @@ test('the cured sensitivity collapses old mega-TVL holdouts; the headline is unc
   assert.ok(curvanceScored.pLaunch >= 0.15, `young Curvance must keep a live hazard, got ${curvanceScored.pLaunch}`);
 });
 
-test('the cleaned top 15 holds no CEX, bridge or peg row, and the narrowed list ranks liquid staking', NEEDS_SEALED, () => {
+test('the cleaned top 15 holds no CEX, bridge or peg row, and the v6 tests clear the top of the board', NEEDS_SEALED, () => {
   const radar = buildRadar(REAL);
   const top15 = radar.rows.slice(0, 15);
   for (const row of top15) {
     assert.ok(!STRUCTURAL_CATEGORIES.has(row.category ?? ''), `#${row.rank} ${row.slug} is a structural ${row.category} row`);
     assert.ok(!radar.inheritedToken.some((r) => r.slug === row.slug), `#${row.rank} ${row.slug} is an inherited child`);
+    assert.equal(structuralRule(REAL.protocols.find((q) => q.slug === row.slug)), null, `#${row.rank} ${row.slug} trips no structural test`);
   }
   assert.equal(radar.rows[0].slug, 'usdd', 'USDD is the top row: the single peg exception, a house-watchlist row that must stay ranked');
   assert.ok(Math.abs(radar.rows[0].p_launch - 0.253) < 0.01, 'USDD tops at the uncured hazard — the board is clean because the contamination above it was removed, not because a cure collapsed it');
   // The narrowed structural list lets genuine liquid-staking candidates rank.
   assert.ok(top15.some((r) => r.slug === 'liquid-collective'), 'liquid-collective ranks in the top 15');
-  assert.ok(top15.some((r) => r.slug === 'coinbase-wrapped-staked-eth'), 'coinbase-wrapped-staked-eth ranks in the top 15');
+  // v6: the non-watchlist offenders the QA cross-check flagged are set
+  // aside by the extended structural tests, each under its own rule.
+  const aside = new Map(radar.structuralNonLaunch.map((r) => [r.slug, r.rule]));
+  assert.ok(!radar.rows.some((r) => r.slug === 'coinbase-wrapped-staked-eth'), 'cbETH no longer ranks');
+  assert.equal(aside.get('coinbase-wrapped-staked-eth'), 'exchange-product');
+  assert.equal(aside.get('figure-markets-prime'), 'listed-parent');
+  assert.equal(aside.get('figure-markets-exchange'), 'listed-parent', 'the second Figure row moves with the first — same listed parent');
+  assert.equal(aside.get('bybit-staked-sol'), 'exchange-product');
+  assert.equal(aside.get('bitget-sol'), 'exchange-product');
+  assert.equal(aside.get('dfdv-staked-sol'), 'derivative-name');
+  // The two watchlist offenders cannot move (gate coverage): they stay
+  // ranked and carry no structural rule outcome of their own.
+  assert.ok(radar.rows.some((r) => r.slug === 'usdd'), 'USDD stays ranked — watchlist coverage is a gate rule');
+  assert.ok(radar.rows.some((r) => r.slug === 'bittensor-dtao'), 'dTAO stays ranked — watchlist coverage is a gate rule');
   // The top-50 watchlist count is coverage, not validation: it is only
   // reported, never asserted as a quality bar.
   assert.equal(radar.rows.filter((r) => r.watchlist).length, 40, 'all 40 watchlist rows stay on the board');
@@ -499,7 +579,7 @@ test('the cure sensitivity is applied the same way at every age: no step at 1095
 test('every set-aside row carries a finite fitted P(launch) and cured sensitivity', NEEDS_SEALED, () => {
   const radar = buildRadar(REAL);
   assert.equal(radar.inheritedToken.length, 18);
-  assert.equal(radar.structuralNonLaunch.length, 86);
+  assert.equal(radar.structuralNonLaunch.length, 98);
   for (const row of [...radar.inheritedToken, ...radar.structuralNonLaunch]) {
     assert.ok(Number.isFinite(row.p_launch), `${row.slug} has no fitted P(launch)`);
     assert.ok(row.p_launch >= 0.01 && row.p_launch <= 0.95, `${row.slug} P ${row.p_launch}`);

@@ -4,7 +4,8 @@
 // could produce, and (where the resolved snapshot is the sealed one) on
 // the real 758-protocol field. Every score must stay finite: a NaN or
 // Infinity would poison the sort, the clamp in buildBoard, and the gate
-// check downstream.
+// check downstream. (Terminology: the term-retention splits are the
+// entry's two out-of-sample gates.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -232,7 +233,7 @@ test('gating keeps a real signal and drops pure noise (synthetic field)', () => 
   assert.ok(odds.audit.test1LogLoss < odds.audit.baselineTest1LogLoss, 'kept odds terms must beat the baseline');
   // A term that fails either test is reported rejected, never silently kept.
   for (const term of [...valuation.audit.terms, ...odds.audit.terms]) {
-    if (!term.kept) assert.match(term.reason, /rejected by held-out test/);
+    if (!term.kept) assert.match(term.reason, /rejected by the out-of-sample gates/);
     else assert.match(term.reason, /kept: improves/);
   }
 });
@@ -334,11 +335,11 @@ test('farmNumbers break-even math: gas divided by the mid yield rate', () => {
 // The sealed snapshot is not vendored in this repo (see snapshot.mjs), so it
 // is loaded only when the resolver finds one; otherwise the vendored demo
 // fixture stands in. Board-shape assertions below run against whichever
-// snapshot resolved — both hold 342 recordsNoToken rows of which 238 are
-// ranked (18 inherited-token children and 86 structural rows set aside)
-// and a 40 watchlist — while the exact fitted-term assertions run only
-// on the sealed snapshot (758 protocols), where the gates' outcome is
-// pinned.
+// snapshot resolved — the sealed one holds 342 recordsNoToken rows of
+// which 226 are ranked (18 inherited-token children and 98 structural
+// rows set aside) and a 40 watchlist — while the exact fitted-term
+// assertions run only on the sealed snapshot (758 protocols), where
+// the gates' outcome is pinned.
 
 const SNAPSHOT_PATH = resolveSnapshot();
 const REAL = SNAPSHOT_PATH === null ? null : parseSnapshot(readFileSync(SNAPSHOT_PATH, 'utf8'));
@@ -348,14 +349,15 @@ const IS_SEALED = REAL !== null && REAL.protocols.length === 758;
 const NEEDS_SEALED = { skip: !IS_SEALED ? 'sealed snapshot (758 protocols) required — skipping fitted-term assertions' : false };
 
 test('the board holds every ranked pre-token row and all 40 watchlist slugs', NEEDS_SNAPSHOT, () => {
-  // 342 protocols record no token; 18 inherited-token children and 86
-  // structural custody/peg rows are set aside into audited buckets, so
-  // the ranked board holds 238 rows.
-  assert.equal(BOARD.rows.length, 238);
+  // 342 protocols record no token; 18 inherited-token children and 98
+  // structural rows (86 category + 3 exchange-product + 7 derivative-name
+  // + 2 listed-parent) are set aside into audited buckets, so the
+  // ranked board holds 226 rows.
+  assert.equal(BOARD.rows.length, 226);
   assert.equal(BOARD.inheritedToken.length, 18);
-  assert.equal(BOARD.structuralNonLaunch.length, 86);
+  assert.equal(BOARD.structuralNonLaunch.length, 98);
   assert.equal(BOARD.audit.integrity.inheritedExcluded, 18);
-  assert.equal(BOARD.audit.integrity.structuralExcluded, 86);
+  assert.equal(BOARD.audit.integrity.structuralExcluded, 98);
   assert.equal(BOARD.rows.filter((r) => r.watchlist).length, 40);
   for (const slug of REAL.watchlist) {
     assert.ok(BOARD.rows.some((r) => r.slug === slug), `watchlist slug ${slug} on the board`);

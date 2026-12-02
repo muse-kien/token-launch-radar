@@ -287,9 +287,9 @@ test('the set-aside buckets render inherited and structural rows', () => {
   assert.match(elements.get('excluded-body').innerHTML, /Child One/);
   assert.match(elements.get('excluded-body').innerHTML, /Custody One/);
   assert.match(elements.get('excluded-body').innerHTML, /Inherited token/);
-  assert.match(elements.get('excluded-body').innerHTML, /Structural custody\/peg/);
+  assert.match(elements.get('excluded-body').innerHTML, /Structural set-aside/);
   const auditHtml = elements.get('audit').innerHTML;
-  assert.match(auditHtml, /86 non-watchlist rows in custodial\/peg structural categories/);
+  assert.match(auditHtml, /86 non-watchlist rows set aside by a structural test/);
   assert.match(auditHtml, /18 non-watchlist rows inherit an existing token/);
   assert.match(auditHtml, /Cure plateau c = 0\.790/);
   assert.match(auditHtml, /2021-10-20/);

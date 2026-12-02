@@ -69,17 +69,20 @@
   var bySlug = {};
   rows.forEach(function (r) { bySlug[r.slug] = r; });
 
-  // The four top-board rows whose known limitation the snapshot cannot
+  // The two top-board rows whose known limitation the snapshot cannot
   // catch (also stated in the footer method note, the audit panel and
-  // the README). Display only: the badge and the detail note render
-  // from this map; no slug here influences any score, rank or figure —
-  // the model never sees it. Keyed by slug because the rows themselves
-  // are generated data and stay untouched.
+  // the README). Both are house watchlist rows: the gate requires
+  // every watchlist protocol among the board's rows, so they stay
+  // ranked and are disclosed, not hidden. Their non-watchlist
+  // counterparts (Coinbase Wrapped Staked ETH, Figure Markets Prime)
+  // are set aside by the model's structural tests and need no badge.
+  // Display only: the badge and the detail note render from this map;
+  // no slug here influences any score, rank or figure — the model
+  // never sees it. Keyed by slug because the rows themselves are
+  // generated data and stay untouched.
   var DISCLOSED_LIMITATIONS = {
-    'usdd': 'its parent ecosystem TRON already has TRX',
+    'usdd': 'its parent ecosystem TRON already has TRX, and the protocol is itself a live stablecoin',
     'bittensor-dtao': 'its parent ecosystem Bittensor already has TAO',
-    'coinbase-wrapped-staked-eth': 'it is a custody wrapper from a public company (Coinbase), outside the structural categories',
-    'figure-markets-prime': 'its parent, Figure Technologies, is a publicly listed company',
   };
 
   var state = { sort: 'rank', category: '', chain: '', watch: false, hideLow: false, query: '' };
@@ -188,9 +191,9 @@
   var excludedNote = el('excluded-note');
   if (excludedNote) {
     excludedNote.textContent = inherited.length + ' rows inherit an existing token from a tokenized parent brand in the same snapshot, and ' +
-      structural.length + ' rows sit in custodial/peg structural categories; neither group is ranked as a fresh launch. Watchlist rows are never set aside. ' +
-      'Rows below are ranked by the P(launch) they would have carried. The reason a row is set aside is its TVL basis — pass-through deposits or custody, not a valid value basis for peer-TVL valuation — never a claim it will never launch. ' +
-      'The structural bucket is a hand-coded category rule, not a gated model term; Liquid Staking, Liquid Restaking and Cross Chain Bridge rows rank on the board.';
+      structural.length + ' rows trip a structural test (a custodial/peg category, the brief\'s own exchange-name or wrapped/staked product-name tests, or the listed-parent brand list); neither group is ranked as a fresh launch. Watchlist rows are never set aside: the gate requires every watchlist protocol among the board\'s rows. ' +
+      'Rows below are ranked by the P(launch) they would have carried. A set-aside is never a claim a row will never launch. ' +
+      'The structural tests are hand-coded rules, not gated model terms; Liquid Staking, Liquid Restaking and Cross Chain Bridge categories rank on the board — a row in them is set aside only when its own name or brand trips a test.';
   }
   var excludedBody = el('excluded-body');
   if (excludedBody) {
@@ -204,7 +207,7 @@
         (finite(p.p_launch) ? (p.p_launch * 100).toFixed(1) + '%' : '—') + '</td><td class="num">' +
         (finite(p.p_launch_cured) ? (p.p_launch_cured * 100).toFixed(1) + '%' : '—') + '</td><td>' + esc(p.reason) + '</td></tr>' };
     }).concat(structural.map(function (p) {
-      return { slug: p.slug, p: pOf(p), html: '<tr><td><span class="name">' + esc(p.name) + '</span></td><td>Structural custody/peg</td><td>' +
+      return { slug: p.slug, p: pOf(p), html: '<tr><td><span class="name">' + esc(p.name) + '</span></td><td>Structural set-aside</td><td>' +
         esc(p.category || '—') + '</td><td class="num">' + compact(p.tvl_usd) + '</td><td class="num">' +
         (finite(p.p_launch) ? (p.p_launch * 100).toFixed(1) + '%' : '—') + '</td><td class="num">' +
         (finite(p.p_launch_cured) ? (p.p_launch_cured * 100).toFixed(1) + '%' : '—') + '</td><td>' + esc(p.reason) + '</td></tr>' };
@@ -229,9 +232,9 @@
       rows.length + ' ranked on this board + ' + setAside + ' set aside (' +
       inherited.length + ' inherited-token, ' + structural.length +
       ' structural), each shown below with its reason';
-    host.innerHTML = '<b>Integrity</b><span>' + esc(equation) + ' — ' +
+    host.innerHTML = '<b>Accounting</b><span>' + esc(equation) + ' — ' +
       (accounted === R.counts.protocols
-        ? accounted + ' of ' + R.counts.protocols + ' accounted for; nothing is silently dropped.'
+        ? accounted + ' of ' + R.counts.protocols + ' accounted for; nothing is silently dropped. This is an accounting check only: the parts sum to the snapshot total, which proves the accounting, not the classification.'
         : 'ACCOUNTING MISMATCH: the parts sum to ' + accounted + ', not ' + R.counts.protocols + '.') +
       '</span>';
   })();
@@ -274,7 +277,7 @@
           'P(launch) means the probability of launching within 365 days, given still tokenless, uncured (cure shown as sensitivity). ' +
           'The cure/plateau scaling (c = ' +
           (finite(o.curePlateau) ? o.curePlateau.toFixed(3) : '—') + ' from ' + o.curePlateauN +
-          ' protocols older than 3 years) is OFF in the headline: it scales an already-fitted curve rather than refitting it — the logistic fit already estimates the observed share tokenized by age, never-launchers included — so it double-counts the never-launchers and fails the temporal-holdout gate. The cured hazard is shown only as a sensitivity column.'
+          ' protocols older than 3 years) is OFF in the headline: it scales an already-fitted curve rather than refitting it — the logistic fit already estimates the observed share tokenized by age, never-launchers included — so it double-counts the never-launchers and fails the temporal-cohort gate. The cured hazard is shown only as a sensitivity column.'
         : 'The age term did not survive with a positive slope, so P(launch) is the calibrated peer-set propensity directly.') +
       '</p>' +
       (o.cureCalibration && Array.isArray(o.cureCalibration.buckets)
@@ -285,7 +288,7 @@
               (b.meanCure * 100).toFixed(1) + '%, uncured ' + (b.meanUncured * 100).toFixed(1) + '%';
           }).join('; ') +
           '. Mean absolute error: cured ' + o.cureCalibration.maeCure.toFixed(3) + ' vs uncured ' + o.cureCalibration.maeUncured.toFixed(3) +
-          ' — the cured curve sits below the observed rate in every age bucket because the cure double-counts the never-launchers, so the cure fails the entry’s own holdout gate and is OFF in the headline; the cured P is shown only as a sensitivity.</p>'
+          ' — the cured curve sits below the observed rate in every age bucket because the cure double-counts the never-launchers, so the cure fails the entry’s own out-of-sample gate and is OFF in the headline; the cured P is shown only as a sensitivity.</p>'
         : '<p>Cure calibration is not available on this snapshot.</p>') +
       termTable(o.terms, 'Test 1 log-loss', 'Test 2 log-loss') +
       '<h3>Integrity checks</h3><ul class="checks">' +
@@ -295,9 +298,9 @@
       (Array.isArray(g.watchlistMissing) && g.watchlistMissing.length > 0 ? ' (' + g.watchlistMissing.map(esc).join(', ') + ')' : '') +
       ' — a coverage failure, reported here, never silently skipped.</li>' +
       '<li>' + g.tokenizedInRank + ' tokenized rows inside the pre-token rank (must be 0).</li>' +
-      '<li>' + (finite(g.structuralExcluded) ? g.structuralExcluded : 0) + ' non-watchlist rows in custodial/peg structural categories set aside (audited bucket, not ranked).</li>' +
+      '<li>' + (finite(g.structuralExcluded) ? g.structuralExcluded : 0) + ' non-watchlist rows set aside by a structural test — custodial/peg category, exchange product, derivative product name, or listed-parent brand (audited bucket, not ranked).</li>' +
       '<li>' + (finite(g.inheritedExcluded) ? g.inheritedExcluded : 0) + ' non-watchlist rows inherit an existing token from a tokenized parent brand in the same snapshot (audited bucket, not ranked).</li>' +
-      '<li>Cure plateau c = ' + (finite(g.curePlateau) ? g.curePlateau.toFixed(3) : '—') + ' (sensitivity only — the headline P(launch) is uncured, because the cure fails the temporal-holdout gate); a null listed_at is imputed to the earliest recorded listing date' + (g.ageFloorDate ? ' (' + esc(g.ageFloorDate) + ')' : '') + ', never to the median age.</li>' +
+      '<li>Cure plateau c = ' + (finite(g.curePlateau) ? g.curePlateau.toFixed(3) : '—') + ' (sensitivity only — the headline P(launch) is uncured, because the cure fails the temporal-cohort gate); a null listed_at is imputed to the earliest recorded listing date' + (g.ageFloorDate ? ' (' + esc(g.ageFloorDate) + ')' : '') + ', never to the median age.</li>' +
       '<li>' + g.mcapAnomalies + ' snapshot rows with mcap_usd &gt; 0 but no token identifiers (anomalies, counted as tokenized).</li>' +
       '<li>' + g.nonFiniteOutputs + ' non-finite outputs (must be 0).</li>' +
       '<li>Fold splits deterministic (fixed seed 20261114); all preprocessing fitted inside each training fold.</li>' +
@@ -306,8 +309,8 @@
       '<p>Honest limits, stated plainly: the snapshot has no launch outcomes, so no model here is trained on observed launches. ' +
       'Token odds are a cross-sectional peer propensity (or a stationary-hazard transform of it), subject to survivorship bias and cohort effects. ' +
       'Market-cap values are peer-implied medians with a wide 80% interval; the residual RMSE above 2 log points means a typical peer is mispriced several-fold. ' +
-      'The structural bucket is a hand-coded category rule that never went through the held-out gates, and its set-aside reason is the TVL basis (pass-through deposits/custody), not a claim a row will never launch; Liquid Staking, Liquid Restaking and Cross Chain Bridge rows rank on the board. ' +
-      'Four top-board rows carry a known limitation the snapshot cannot catch: USDD (its parent ecosystem TRON already has TRX), Bittensor dTAO (TAO), coinbase-wrapped-staked-eth (a custody wrapper from a public company, outside the structural categories), and Figure Markets Prime (its parent, Figure Technologies, is a publicly listed company) — they are left in rather than hand-pruned, to avoid untested rules. ' +
+      'The structural tests are hand-coded rules that never went through the out-of-sample gates — the category list, name tests mirroring the brief\'s own watchlist product tests, and the listed-parent brand list — and a set-aside is not a claim a row will never launch; Liquid Staking, Liquid Restaking and Cross Chain Bridge categories rank on the board, and a row in them is set aside only when its own name or brand trips a test. ' +
+      'Two top-board rows carry a known limitation the snapshot cannot catch: USDD (its parent ecosystem TRON already has TRX; the protocol is itself a live stablecoin) and Bittensor dTAO (TAO). Both are house watchlist rows — the gate requires every watchlist protocol among the board\'s rows — so they stay ranked with a “Disclosed limitation” badge; their non-watchlist counterparts (Coinbase Wrapped Staked ETH, Figure Markets Prime) are set aside by the structural tests in this build. ' +
       'Watchlist rows are exempt from both set-aside rules, so a watchlist row sitting high on the board is partly a coverage fact, not model validation — the count of watchlist rows in the top 50 is reported as coverage, never as evidence of quality. ' +
       'Farm yields assume a 5–10% user allocation of the implied market cap and are a proxy, not a promise.</p>';
     host.innerHTML = html;
@@ -315,7 +318,7 @@
 
   // ---- detail view -----------------------------------------------------------
   function termsTable(terms, unit) {
-    if (!terms || terms.length === 0) return '<p>Intercept only — no fitted term survived the held-out gates.</p>';
+    if (!terms || terms.length === 0) return '<p>Intercept only — no fitted term survived the out-of-sample gates.</p>';
     return '<table class="terms"><thead><tr><th>Term</th><th class="num">Contribution (' + unit + ')</th></tr></thead><tbody>' +
       terms.map(function (t) {
         return '<tr><td>' + esc(t.label) + '</td><td class="num">' + (t.contribution >= 0 ? '+' : '') + t.contribution.toFixed(2) + '</td></tr>';
@@ -351,7 +354,7 @@
       '<span class="rankline">#' + esc(String(r.rank)) + ' · ' + esc(r.category || 'Unclassified') + ' · ' + esc(r.slug) + '</span></div>' +
       (DISCLOSED_LIMITATIONS[r.slug]
         ? '<p class="limit-note">Known limitation, disclosed: ' + esc(DISCLOSED_LIMITATIONS[r.slug]) +
-          ' — a fact the snapshot cannot catch. This row is left ranked rather than hand-pruned, to avoid untested rules; the same disclosure sits in the footer method note and the audit panel.</p>'
+          ' — a fact the snapshot cannot catch. This row is a house watchlist row: the gate requires every watchlist protocol among the board\'s rows, so it stays ranked, with the limitation disclosed here, in the footer method note and in the audit panel — never hidden.</p>'
         : '') +
       '<div class="detail-grid">' + stats.map(function (s) {
         return '<div class="dstat"><b>' + esc(s[0]) + '</b><span>' + esc(s[1]) + '</span></div>';

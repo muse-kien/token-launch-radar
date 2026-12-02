@@ -13,9 +13,9 @@
 //      checkout. The fixture is invented data (its named rows mirror the
 //      sealed snapshot's slugs and categories, its TVLs are made up and
 //      tuned so the same board assertions hold: 342 recordsNoToken rows,
-//      330 ranked after the inherited/structural set-asides on the
-//      fixture itself — 0 inherited, 12 structural — against 238 on the
-//      sealed snapshot); it stands
+//      328 ranked after the inherited/structural set-asides on the
+//      fixture itself — 0 inherited, 14 structural — against 226 ranked
+//      (18 inherited, 98 structural) on the sealed snapshot); it stands
 //      in for the sealed snapshot only where the test asserts on the
 //      board's shape, never as the entry's run input.
 // resolveSnapshot returns the first candidate that exists, or null.

@@ -2,8 +2,9 @@
 //
 // It reads the sealed DefiLlama snapshot, ranks the pre-token governance
 // candidates by the fitted model in lib/model.ts (inherited-token children
-// and structural custody/peg rows are set aside into audited buckets, never
-// ranked as fresh launches), and hands in four things:
+// and structural rows — custody/peg categories, exchange and derivative
+// products, listed-parent brands — are set aside into audited buckets,
+// never ranked as fresh launches), and hands in four things:
 //   board.json    the ranked board the gate checks
 //   data.js       the same board, as the dashboard's data file
 //   dashboard/    the static page (copied from this repository)
@@ -125,7 +126,7 @@ const setAsideRows = [
 const setAsideMd = [
   '# Set aside — not ranked as fresh launches',
   '',
-  'Every recordsNoToken row the board set aside, ranked by the fitted P(launch) it would have carried (the probability of launching within 365 days, given still tokenless, uncured — the cure shown as a sensitivity). The reason a row is set aside is its TVL basis — pass-through deposits or custody, not a valid value basis for peer-TVL valuation — never a claim it will never launch. Watchlist rows are never set aside. The structural bucket is a hand-coded category rule, not a gated model term. The cured P is a sensitivity only: the cure scales an already-fitted curve rather than refitting it, so it double-counts the never-launchers and fails the temporal-holdout gate (MAE 0.167 cured vs 0.077 uncured) — that is why it is off in the headline.',
+  'Every recordsNoToken row the board set aside, ranked by the fitted P(launch) it would have carried (the probability of launching within 365 days, given still tokenless, uncured — the cure shown as a sensitivity). A row is set aside when its TVL basis is pass-through deposits or custody, when the brief\'s own product tests mark it an exchange product or a wrapped/staked derivative of an asset that already trades, or when its brand belongs to a publicly listed parent — never as a claim it will never launch. Watchlist rows are never set aside: the gate requires every watchlist protocol among the board\'s rows. The structural tests are hand-coded rules (the category list, the brief\'s own name tests, and the listed-parent brand list), not gated model terms. The cured P is a sensitivity only: the cure scales an already-fitted curve rather than refitting it, so it double-counts the never-launchers and fails the temporal-cohort gate (MAE 0.167 cured vs 0.077 uncured) — that is why it is off in the headline.',
   '',
   '| # | Protocol | Category | Bucket | P(launch) | Cured P (sensitivity) | Rule / reason |',
   '|---:|---|---|---|---:|---:|---|',
@@ -135,10 +136,19 @@ const setAsideMd = [
     // structural row, the category. The generic part of the reason (TVL
     // is pass-through deposits/custody, not a value basis) is stated in
     // the header above and in the dashboard table's prose reasons.
+    const structuralKind = (r as { rule?: string }).rule;
+    const structuralRuleText =
+      structuralKind === 'category'
+        ? `category ${r.category ?? 'Unclassified'} (pass-through TVL)`
+        : structuralKind === 'exchange-product'
+          ? "exchange product (the brief's own watchlist name test)"
+          : structuralKind === 'derivative-name'
+            ? 'derivative name (a wrapped/staked claim on a traded asset)'
+            : 'listed parent (Figure Technologies, publicly listed)';
     const rule =
       r.bucket === 'inherited-token'
         ? `inherited-token: brand "${r.brandToken}" <- ${(r as { parentSlugs: string[] }).parentSlugs.join(', ')}`
-        : `structural: category ${r.category ?? 'Unclassified'} (pass-through TVL)`;
+        : `structural: ${structuralRuleText}`;
     const p = Number.isFinite(r.p_launch) ? `${(r.p_launch * 100).toFixed(1)}%` : '—';
     const pc = Number.isFinite(r.p_launch_cured) ? `${(r.p_launch_cured * 100).toFixed(1)}%` : '—';
     return `| ${i + 1} | ${r.slug} | ${r.category ?? 'Unclassified'} | ${r.bucket} | ${p} | ${pc} | ${rule} |`;
@@ -179,7 +189,7 @@ process.stdout.write(
   `token launch radar (model v4): ${snapshot.protocols.length} protocols read, ${radar.counts.live} already have a token, ` +
     `${radar.rows.length} ranked (all ${snapshot.watchlist.length} watchlist protocols covered; ` +
     `${radar.audit.integrity.watchlistTokenized} watchlist protocols already tokenized, ${radar.audit.integrity.mcapAnomalies} mcap anomalies; ` +
-    `${radar.audit.integrity.inheritedExcluded} inherited-token children and ${radar.audit.integrity.structuralExcluded} structural custody/peg rows set aside; ` +
+    `${radar.audit.integrity.inheritedExcluded} inherited-token children and ${radar.audit.integrity.structuralExcluded} structural rows set aside; ` +
     `${radar.audit.integrity.watchlistMissing.length} watchlist slugs missing from the snapshot)\n` +
     `token launch radar (model v4): valuation ridge on ${valAudit.nTrain} peers kept [${keptVal}] ` +
     `(held-out RMSE ${valAudit.test1Rmse.toFixed(3)} / ${valAudit.test2Rmse.toFixed(3)} vs baseline ${valAudit.baselineTest1Rmse.toFixed(3)} / ${valAudit.baselineTest2Rmse.toFixed(3)}); ` +
