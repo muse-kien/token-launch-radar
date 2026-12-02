@@ -1,5 +1,14 @@
 # Changelog — Token Launch Radar
 
+## v7.1 (3 December 2026) — doc-only QA fix-up
+
+README-only fix-up from the v7 cross-check by two independent model reviewers (Carbon + Opus), both FIX FIRST on small prose defects. No model, data, dashboard, screenshot or code change: `board.json`, `data.js` and `dashboard/set-aside.md` rebuild byte-identical to v6 (sha256 `57e782de…`, `32cac527…`, `e12b4921…`).
+
+- Board-top framing corrected: top 15 includes 9 watchlist rows (the table's Watchlist flags for b14g, OnRe, Symbiotic and OpenTrade fixed to "yes"); the dangling "v6 cross-check" reference and the 2-vs-3 row miscount are gone; the duplicated blind-spot sentence below the top-15 table is removed; the watchlist exemption is scoped to the only two rows it lifts (Saturn #43, Mezo Earn #56); nine (not seven) "<provider> Staked SOL" rows are set aside.
+- Farm verdicts clarified: the "Farm" class is a gas break-even test only, not a profitability claim; its verdict on the two Disclosed-limitation rows (USDD #1, Bittensor dTAO #5) is mechanical, not a recommendation; gas is priced on the cheapest listed chain. "Expected yield" renamed "median-case yield" throughout; the ">$25,000 flag as secondary guard" claim is removed. CCIP dropped from the Bridge pass-through row list (cross-chain messaging, not custody/wrapped pass-through).
+- Valuation equation given to three decimals from the full-precision fit (ln(mcap/TVL) = 6.899 − 0.474·ln(TVL), mcap ≈ e^6.899 · TVL^0.526); recomputing from it gives USDD $55.3M and Veda $68.0M, within 0.1% of the table.
+- Meta-commentary stripped: the "Reproduction note" bullet is gone (replaced by "Requires Node ≥ 22.18." in "Run it"), the "later round" promise is restated as the chosen scope of the full-snapshot fit, and the 200-character parenthetical is cut. Term gating now states the Gates table is a post-selection ablation (leave-one-out / add-one-in) versus sequential forward selection, and that the cure plateau is judged on temporal-cohort calibration, not the two-gate term rule. The +1.68 age weight is labelled as the sum of the group's three standardized betas; the non-positive-slope check is scoped to the linear term; momentum's marginal Test 1 gain (0.001 log-loss) is stated; the byte-identical determinism sentence appears once, in "Run it"; WBTC is marked "(set aside)".
+
 ## v7 (3 December 2026) — doc-only
 
 README rewrite from the v6.1 cross-check by two independent model reviewers (judge-gap review, 3 December). No model, data, dashboard, screenshot or code change: `board.json`, `data.js` and `dashboard/set-aside.md` rebuild byte-identical to v6 (sha256 `57e782de…`, `32cac527…`, `e12b4921…`).
