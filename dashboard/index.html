@@ -1,113 +1,76 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<title>Launch Radar v4 — Token Launch Radar</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header class="band">
+<header class="page-head">
   <div class="wrap">
-    <p class="kicker">Token Launch Radar</p>
-    <h1>Protocols that record no token yet, ranked by what a launch could be worth</h1>
-    <p class="standfirst">
-      Source: DefiLlama's protocol index, frozen as a sealed snapshot on
-      <strong>14 November 2026</strong>. Every figure below comes from that snapshot.
-      An implied value is this radar's own model output — an estimate of what a token
-      would be worth if the protocol issued one at today's record — never a price
-      prediction, and "records no token" means DefiLlama's record carries none,
-      not proof that none exists.
-    </p>
-    <div class="stats" id="stats"></div>
+    <p class="kicker">Token Launch Radar · v4 · DefiLlama snapshot 14 November 2026</p>
+    <h1>Launch Radar v4: every value term fitted on 758 peers, kept only if it passes two held-out tests — token odds from the peer set, 40/40 watchlist verified</h1>
+    <p class="lede">A radar over the protocols that record no token yet. Implied value is P(launch) × peer-implied circulating market cap — fitted by ridge and logistic regression on the snapshot itself, never hand-tuned, never a name list. “Records no token” is DefiLlama’s record, not proof that none exists. Values are the entry’s own claim, never make.fun’s.</p>
+    <div id="stats" class="stats" aria-live="polite"></div>
   </div>
 </header>
-
 <main class="wrap">
-  <section id="board-view">
-    <div class="controls" id="controls">
-      <label>Category
-        <select id="f-category"><option value="">All categories</option></select>
-      </label>
-      <label>Chain
-        <select id="f-chain"><option value="">All chains</option></select>
-      </label>
-      <label class="check">
-        <input type="checkbox" id="f-watch"> Watchlist only
-      </label>
-      <label class="grow">Search
-        <input type="search" id="f-query" placeholder="Protocol name or slug">
-      </label>
-      <span class="count" id="row-count"></span>
-    </div>
-
-    <table class="board" id="board">
-      <thead>
-        <tr>
-          <th><button data-sort="rank" class="sorted">Rank</button></th>
-          <th>Protocol</th>
-          <th>Category</th>
-          <th>Chains</th>
-          <th class="num"><button data-sort="tvl">TVL</button></th>
-          <th class="num"><button data-sort="chg">7d %</button></th>
-          <th class="num"><button data-sort="p">P(launch)</button></th>
-          <th class="num"><button data-sort="fdv">FDV if launched</button></th>
-          <th class="num"><button data-sort="implied">Expected value</button></th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody id="board-body"></tbody>
-    </table>
-    <p class="empty" id="board-empty" hidden>No protocol matches those filters. Loosen one and the board fills again.</p>
-
-    <section class="model" id="model">
-      <h2>How the expected value is derived — model v2</h2>
-      <p>
-        Version 2 separates the two questions a launch radar asks:
-        <code>expected value = P(launch) x FDV if launched</code>, where
-        <code>FDV = anchor[category] x $100M x (effective TVL / $100M)^beta x M_econ x M_mom x M_age x M_chain</code>
-        and effective TVL is headline TVL after a per-category haircut (a risk curator's TVL is clients' money,
-        so only a quarter of it is priced). <code>P(launch) = clamp(P_category x f_entity x age hazard, 1%, 95%)</code>:
-        each class carries a base launch rate, named non-launchers (B2B service firms, issuers whose token
-        already operates, wrapped pass-throughs) carry an explicit entity penalty, and the hazard decays for
-        protocols that have run years with no token. Momentum is a winsorized asinh of the 7-day TVL change,
-        so the snapshot's wildest week (+4,448%) cannot dominate; age is an inverted U, peaking for seasoned
-        protocols and decaying after five years; the chain term averages per-chain weights (the snapshot gives
-        no per-chain TVL shares) with a small breadth bonus.
-      </p>
-      <p>
-        One honesty note on M_econ: the model has a fee/revenue blend — annualized fees priced at a category
-        multiple, winsorized against the TVL price, and geometrically blended in — but the sealed snapshot
-        carries no fee, revenue or volume fields at all, so the blend never runs on this data. What runs is
-        its documented fallback: a 0.92 data-completeness discount for the flow categories (derivatives, DEX,
-        lending and their kin) whose value is mostly fee flow the snapshot cannot see, and 1.00 elsewhere.
-        No fee number is invented anywhere on this page. Select any row for its P x FDV = EV decomposition,
-        its full factor breakdown, its farmer diagnostics and its farm plan.
-      </p>
-    </section>
-
-    <section class="live" id="live">
-      <h2>Already trading — set aside</h2>
-      <p class="note">
-        These protocols' tokens already exist and trade, so the radar does not rank them. They are the control
-        group: the board above is only for protocols still waiting on a launch of their own.
-      </p>
-      <table class="board compact">
-        <thead>
-          <tr><th>Protocol</th><th>Token</th><th>Category</th><th class="num">Market cap</th><th class="num">TVL</th></tr>
-        </thead>
-        <tbody id="live-body"></tbody>
-      </table>
-    </section>
+  <section class="controls" aria-label="Board controls">
+    <label>Search <input id="q" type="search" placeholder="protocol name or slug" autocomplete="off"></label>
+    <label>Category <select id="cat"><option value="">All categories</option></select></label>
+    <label>Chain <select id="chain"><option value="">All chains</option></select></label>
+    <label class="check"><input id="watch-only" type="checkbox"> Watchlist only</label>
+    <label class="check"><input id="hide-low" type="checkbox"> Hide low-capital-efficiency farms</label>
+    <label>Sort <select id="sort">
+      <option value="rank">Rank (implied value)</option>
+      <option value="tvl">TVL</option>
+      <option value="change">7-day change</option>
+      <option value="p">P(launch)</option>
+      <option value="mcap">Implied market cap</option>
+    </select></label>
   </section>
 
-  <section id="detail-view" hidden></section>
+  <section id="board-view" aria-label="Ranked board">
+    <p id="row-count" class="row-count"></p>
+    <div class="table-wrap">
+      <table id="board">
+        <thead>
+          <tr>
+            <th>#</th><th>Protocol</th><th>Category</th><th>TVL</th><th>7d</th>
+            <th>P(launch)</th><th>Implied mcap</th><th>Expected value</th><th>Yield</th><th>Break-even</th>
+          </tr>
+        </thead>
+        <tbody id="board-body"></tbody>
+      </table>
+    </div>
+    <p id="board-empty" class="empty" hidden>No protocols match this filter.</p>
+  </section>
+
+  <section id="detail" class="detail" hidden aria-label="Protocol detail"></section>
+
+  <section class="tokenized" aria-label="Already tokenized">
+    <h2>Already Tokenized — excluded from the pre-token rank</h2>
+    <p id="tokenized-note"></p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Protocol</th><th>Symbol</th><th>Category</th><th>TVL</th><th>Market cap</th></tr></thead>
+        <tbody id="live-body"></tbody>
+      </table>
+    </div>
+    <p class="fine">These protocols already record a token, so they can never rank above a pre-token protocol here. Their market caps are the peer set the valuation model is fitted on.</p>
+  </section>
+
+  <section class="audit" aria-label="Model audit">
+    <h2>How the numbers are fitted — audit panel</h2>
+    <div id="audit"></div>
+  </section>
+
+  <footer class="fine">
+    <p>Source: DefiLlama public API, frozen 14 November 2026 (758 protocols at or above $5M TVL; 40 on the house watchlist). Method: ridge regression on ln(mcap/TVL) over tokenized peers with mcap &gt; 0 for peer-implied circulating market cap (median estimate; the snapshot carries market cap, not FDV, and no FDV/MCap multiplier is invented); L2 logistic regression on has_token over all 758 protocols for token odds, converted to a 12-month conditional launch hazard under an explicit stationarity assumption when the age term survives with a positive slope, else the calibrated peer-set propensity. Every term is kept only if it improves out-of-sample error on both a stratified 5-fold CV and a structural holdout (temporal cohorts + grouped by primary chain); rejected terms are shown, not hidden. All preprocessing is fitted inside each training fold. No protocol name or slug influences any score. Farm plans cost gas on the cheapest chain in the protocol’s own chains field and state a break-even capital; farms past $25,000 break-even are marked Low Capital Efficiency / Skip for Small Size.</p>
+    <p>Competition: token-radar-01 on make.fun. This dashboard renders with no network.</p>
+  </footer>
 </main>
-
-<footer class="wrap foot">
-  <p>Built from a single sealed DefiLlama snapshot dated 14 November 2026. The page runs entirely offline; the data file beside it was generated by the radar program from that snapshot and nothing else.</p>
-</footer>
-
 <script src="../data.js" onerror="window.RADAR_LOAD_FAILED=true"></script>
 <script src="app.js"></script>
 </body>

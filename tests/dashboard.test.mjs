@@ -2,7 +2,8 @@
 // context with a stubbed window/document — just enough DOM for the script
 // to boot against. That exercises the real boot guards: the pure formatters
 // (via the window.RADAR_TEST_HOOKS the script exposes), the missing-data
-// error state, and the empty-board state, with no browser involved.
+// error state, the empty-board state, the hash routes (detail view and the
+// watchlist filter) and the audit panel, with no browser involved.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -23,7 +24,7 @@ function makeElement() {
   };
 }
 
-function boot(radar, { loadFailed = false } = {}) {
+function boot(radar, { loadFailed = false, hash = '' } = {}) {
   const elements = new Map();
   const documentStub = {
     getElementById(id) {
@@ -38,7 +39,7 @@ function boot(radar, { loadFailed = false } = {}) {
   const context = vm.createContext({
     window: windowStub,
     document: documentStub,
-    location: { hash: '' },
+    location: { hash },
     console,
   });
   vm.runInContext(APP_JS, context, { filename: 'dashboard/app.js' });
@@ -62,17 +63,73 @@ function row(overrides = {}) {
     listed_at: '2024-06-01',
     watchlist: true,
     p_launch: 0.5,
-    fdv_if_launched_usd: 246_913_578,
-    effective_tvl_usd: 120_000_000,
+    implied_mcap_usd: 246_913_578,
+    implied_mcap_lo_usd: 100_000_000,
+    implied_mcap_hi_usd: 500_000_000,
     est_airdrop_pool_usd: 7_407_407,
     farmer_yield_bps: 617,
-    sybil_tier: 'Low',
-    factors: {
-      fdv_tvl: 60_000_000, m_econ: 0.92, m_mom: 1.05, m_age: 1.1, m_chain: 1.05,
-      p_cat: 0.5, f_entity: 1, f_age_hazard: 1, age_months: 17.5, age_recorded: true,
-    },
+    break_even_capital_usd: 1500,
+    low_capital_efficiency: false,
+    valuationTerms: [{ group: 'ln_tvl', label: 'ln(TVL)', contribution: -0.5, kept: true }],
+    oddsTerms: [{ group: 'age', label: 'ln(age)', contribution: 0.3, kept: true }],
+    peers: [{ slug: 'peer', name: 'Peer', mcap_usd: 50_000_000, mcap_tvl: 0.4 }],
     why: ['because'],
-    farm_steps: ['step one, long enough'],
+    farm_steps: ['step one, long enough to count as a real step here'],
+    ...overrides,
+  };
+}
+
+function audit(overrides = {}) {
+  return {
+    valuation: {
+      nTrain: 128,
+      intercept: -1.5,
+      smearing: 1,
+      duanSmearing: 12.22,
+      pi80Lo: -2.71,
+      pi80Hi: 2.18,
+      test1Rmse: 2.09,
+      test2Rmse: 2.15,
+      baselineTest1Rmse: 2.28,
+      baselineTest2Rmse: 2.25,
+      coefficients: [],
+      terms: [
+        { group: 'ln_tvl', label: 'ln(TVL)', kept: true, test1: 2.09, test2: 2.15, test1Baseline: 2.28, test2Baseline: 2.25, reason: 'kept: improves out-of-sample RMSE on both held-out tests' },
+        { group: 'chg', label: '7-day TVL momentum (signed-log, winsorized)', kept: false, test1: 2.12, test2: 2.16, test1Baseline: 2.09, test2Baseline: 2.15, reason: 'rejected by held-out test: adding it did not improve RMSE on both tests' },
+      ],
+    },
+    odds: {
+      nTrain: 758,
+      baseRate: 0.55,
+      test1LogLoss: 0.59,
+      test1Brier: 0.2,
+      test2LogLoss: 0.63,
+      test2Brier: 0.21,
+      baselineTest1LogLoss: 0.69,
+      baselineTest1Brier: 0.25,
+      baselineTest2LogLoss: 0.75,
+      baselineTest2Brier: 0.28,
+      ece: 0.055,
+      hazardUsed: true,
+      ageSlope: 1.06,
+      coefficients: [],
+      terms: [
+        { group: 'age', label: 'ln(age)', kept: true, test1: 0.59, test2: 0.63, test1Baseline: 0.64, test2Baseline: 0.7, reason: 'kept: improves out-of-sample log-loss and Brier score on both held-out tests' },
+      ],
+    },
+    integrity: {
+      snapshotProtocols: 758,
+      snapshotWatchlist: 40,
+      preToken: 342,
+      tokenized: 416,
+      watchlistPreToken: 40,
+      watchlistTokenized: 0,
+      mcapAnomalies: 0,
+      tokenizedInRank: 0,
+      nonFiniteOutputs: 0,
+      deterministicFolds: true,
+      snapshotSha256: 'abc123',
+    },
     ...overrides,
   };
 }
@@ -142,14 +199,14 @@ test('a malformed RADAR (rows not an array) is treated as missing data', () => {
 });
 
 test('an absent live list does not crash the set-aside render', () => {
-  const radar = { counts: counts(), rows: [row()] };
+  const radar = { counts: counts(), rows: [row()], audit: audit() };
   const { elements } = boot(radar);
   assert.equal(elements.get('live-body').innerHTML, '');
   assert.match(elements.get('board-body').innerHTML, /Example/);
 });
 
 test('rows = [] renders a clean no-data state: no crash, no NaN, no undefined', () => {
-  const { elements } = boot({ counts: counts({ pre_token: 0 }), rows: [], live: [] });
+  const { elements } = boot({ counts: counts({ pre_token: 0 }), rows: [], live: [], audit: audit() });
   assert.match(elements.get('stats').innerHTML, /No data available/);
   assert.equal(elements.get('board-body').innerHTML, '');
   assert.equal(elements.get('board-empty').hidden, false);
@@ -161,18 +218,60 @@ test('rows = [] renders a clean no-data state: no crash, no NaN, no undefined', 
   }
 });
 
-test('a normal board renders rows, stats and the set-aside list', () => {
+test('a normal board renders rows, stats, the set-aside list and the audit panel', () => {
   const radar = {
     counts: counts(),
-    rows: [row(), row({ slug: 'second', name: 'Second <Protocol>', rank: 2, watchlist: false })],
+    rows: [row(), row({ slug: 'second', name: 'Second <Protocol>', rank: 2, watchlist: false, low_capital_efficiency: true })],
     live: [{ slug: 'live', name: 'Live One', symbol: 'LIVE', category: 'Dexs', tvl_usd: 5e8, mcap_usd: 9e8 }],
+    tokenizedWatchlist: [],
+    audit: audit(),
   };
   const { elements } = boot(radar);
   const body = elements.get('board-body').innerHTML;
   assert.match(body, /Example/);
   assert.match(body, /Second &lt;Protocol&gt;/, 'protocol names are escaped in the board');
   assert.ok(!body.includes('<Protocol>'), 'no raw markup from data reaches the page');
+  assert.match(body, /Skip for small size/, 'low-efficiency rows carry their flag');
   assert.match(elements.get('stats').innerHTML, /top expected value: Example/);
   assert.match(elements.get('live-body').innerHTML, /Live One/);
+  assert.match(elements.get('tokenized-note').textContent, /0 of the 40 watchlist protocols record a token/);
+  const auditHtml = elements.get('audit').innerHTML;
+  assert.match(auditHtml, /Kept/, 'the audit panel names kept terms');
+  assert.match(auditHtml, /Rejected/, 'the audit panel names rejected terms');
+  assert.match(auditHtml, /0 tokenized rows inside the pre-token rank/);
   assert.equal(elements.get('row-count').textContent, '2 of 2 protocols');
+});
+
+test('the detail hash route renders the protocol’s decomposition and farm plan', () => {
+  const radar = {
+    counts: counts(),
+    rows: [row()],
+    live: [],
+    tokenizedWatchlist: [],
+    audit: audit(),
+  };
+  const { elements } = boot(radar, { hash: '#/detail/example' });
+  const detail = elements.get('detail').innerHTML;
+  assert.match(detail, /Example/);
+  assert.match(detail, /P\(launch\) 50\.0%/);
+  assert.match(detail, /peer-implied market cap/);
+  assert.match(detail, /Nearest tokenized peers/);
+  assert.match(detail, /step one, long enough/);
+  assert.match(detail, /ln\(TVL\)/);
+  assert.equal(elements.get('detail').hidden, false);
+});
+
+test('the watchlist filter hash route checks the watchlist box and filters', () => {
+  const radar = {
+    counts: counts(),
+    rows: [row(), row({ slug: 'second', name: 'Second', rank: 2, watchlist: false })],
+    live: [],
+    tokenizedWatchlist: [],
+    audit: audit(),
+  };
+  const { elements } = boot(radar, { hash: '#/filter/watchlist' });
+  assert.equal(elements.get('watch-only').checked, true);
+  assert.match(elements.get('board-body').innerHTML, /Example/);
+  assert.ok(!elements.get('board-body').innerHTML.includes('Second'), 'non-watchlist rows are filtered out');
+  assert.equal(elements.get('row-count').textContent, '1 of 2 protocols');
 });

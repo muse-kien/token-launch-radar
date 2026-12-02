@@ -31,6 +31,7 @@ test(
         timeout: 55_000,
       });
       assert.match(stdout, /342 ranked/);
+      assert.match(stdout, /model v4/);
 
       // The hand-in itself.
       assert.ok(existsSync(join(out, 'board.json')), 'board.json written');
@@ -45,11 +46,28 @@ test(
       assert.equal(board.rows.length, 342);
       assert.equal(board.rows[0].rank, 1);
       assert.ok(board.rows.every((r) => Number.isInteger(r.implied_value_usd) && r.implied_value_usd > 0));
+      assert.ok(board.rows.every((r) => r.farm_steps.length >= 3 && r.farm_steps.length <= 12));
 
-      // data.js actually carries the radar the page boots from.
+      // data.js actually carries the radar the page boots from, v4 fields included.
       const data = readFileSync(join(out, 'data.js'), 'utf8');
       assert.ok(data.startsWith('window.RADAR='), 'data.js assigns window.RADAR');
       assert.match(data, /"pre_token":342/);
+      assert.match(data, /"implied_mcap_usd"/, 'v4 rows carry the peer-implied market cap');
+      assert.match(data, /"tokenizedWatchlist"/, 'v4 carries the tokenized-watchlist section');
+      assert.match(data, /"valuation"/, 'v4 carries the model audit');
+
+      // The dashboard source stays inside the dossier's 64 KiB text budget.
+      const sourceBytes =
+        readFileSync(join(out, 'dashboard', 'index.html')).length +
+        readFileSync(join(out, 'dashboard', 'app.js')).length +
+        readFileSync(join(out, 'dashboard', 'app.css')).length;
+      assert.ok(sourceBytes <= 65_536, `dashboard source ${sourceBytes} bytes exceeds the 64 KiB dossier budget`);
+
+      // No network addresses in the dashboard's attributes, CSS or JS imports.
+      for (const file of ['index.html', 'app.js', 'app.css']) {
+        const text = readFileSync(join(out, 'dashboard', file), 'utf8');
+        assert.ok(!text.includes('http://') && !text.includes('https://'), `${file} names a network address`);
+      }
 
       // Nothing from the development tree is copied into the output.
       const topLevel = readdirSync(out).sort();

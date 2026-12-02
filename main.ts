@@ -1,7 +1,7 @@
 // Token Launch Radar — the entry program (Node 22, standard library only).
 //
 // It reads the sealed DefiLlama snapshot, ranks every protocol that records
-// no token by the model in lib/model.ts, and hands in four things:
+// no token by the fitted model in lib/model.ts, and hands in four things:
 //   board.json    the ranked board the gate checks
 //   data.js       the same board, as the dashboard's data file
 //   dashboard/    the static page (copied from this repository)
@@ -12,6 +12,7 @@
 // /output:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <snapshot.json>
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
@@ -57,10 +58,12 @@ function resolveInput(): string {
 
 const inputPath = resolveInput();
 process.stderr.write(`token launch radar: reading snapshot from ${inputPath}\n`);
-const snapshot = parseSnapshot(readFileSync(inputPath, 'utf8'));
+const snapshotBytes = readFileSync(inputPath);
+const snapshotSha256 = createHash('sha256').update(snapshotBytes).digest('hex');
+const snapshot = parseSnapshot(snapshotBytes.toString('utf8'));
 
 // --- run the model, and refuse a board the gate would refuse -------------
-const radar = buildRadar(snapshot);
+const radar = buildRadar(snapshot, snapshotSha256);
 const board = radar.rows.map((row) => ({
   slug: row.slug,
   name: row.name,
@@ -126,10 +129,18 @@ function grouped(n: number): string {
 }
 
 const top = radar.rows[0];
+const valAudit = radar.audit.valuation;
+const oddsAudit = radar.audit.odds;
+const keptVal = valAudit.terms.filter((t) => t.kept).map((t) => t.group).join(', ') || 'intercept only';
+const keptOdds = oddsAudit.terms.filter((t) => t.kept).map((t) => t.group).join(', ') || 'intercept only';
 process.stdout.write(
-  `token launch radar (model v2): ${snapshot.protocols.length} protocols read, ${radar.counts.live} already have a token, ` +
-    `${radar.rows.length} ranked (all ${snapshot.watchlist.length} watchlist protocols covered)\n` +
-    `token launch radar (model v2): #1 is ${top.name} at ${grouped(top.implied_value_usd)} expected value ` +
-    `(P(launch) ${(top.p_launch * 100).toFixed(1)}%, FDV if launched ${grouped(top.fdv_if_launched_usd)}); ` +
+  `token launch radar (model v4): ${snapshot.protocols.length} protocols read, ${radar.counts.live} already have a token, ` +
+    `${radar.rows.length} ranked (all ${snapshot.watchlist.length} watchlist protocols covered; ` +
+    `${radar.audit.integrity.watchlistTokenized} watchlist protocols already tokenized, ${radar.audit.integrity.mcapAnomalies} mcap anomalies)\n` +
+    `token launch radar (model v4): valuation ridge on ${valAudit.nTrain} peers kept [${keptVal}] ` +
+    `(held-out RMSE ${valAudit.test1Rmse.toFixed(3)} / ${valAudit.test2Rmse.toFixed(3)} vs baseline ${valAudit.baselineTest1Rmse.toFixed(3)} / ${valAudit.baselineTest2Rmse.toFixed(3)}); ` +
+    `odds logistic on ${oddsAudit.nTrain} kept [${keptOdds}] (log-loss ${oddsAudit.test1LogLoss.toFixed(3)} / ${oddsAudit.test2LogLoss.toFixed(3)}, hazard ${oddsAudit.hazardUsed ? 'used' : 'not used'})\n` +
+    `token launch radar (model v4): #1 is ${top.name} at ${grouped(top.implied_value_usd)} expected value ` +
+    `(P(launch) ${(top.p_launch * 100).toFixed(1)}%, peer-implied market cap ${grouped(top.implied_mcap_usd)}); ` +
     `board.json, data.js, dashboard/ (${pageFiles.length} files), screenshots/ (${shots.length}) and dossier.json written to ${outDir}\n`,
 );

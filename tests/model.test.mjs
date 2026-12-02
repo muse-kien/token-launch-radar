@@ -1,15 +1,20 @@
-// Model v2 tests: the P(launch) x FDV decomposition on snapshot-shaped rows
-// and on the edge cases a malformed or extreme record could produce, plus
-// the demotions that motivated v2, run against the real sealed snapshot.
-// Every score must stay finite — a NaN or Infinity would poison the sort,
-// the clamp in buildBoard, and the gate check downstream.
+// Model v4 tests: the strict token rule, the fitted ridge/logistic model
+// with dual held-out term gating, and the board invariants — on
+// snapshot-shaped rows, on the edge cases a malformed or extreme record
+// could produce, and (where the resolved snapshot is the sealed one) on
+// the real 758-protocol field. Every score must stay finite: a NaN or
+// Infinity would poison the sort, the clamp in buildBoard, and the gate
+// check downstream.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
-  ageDays, ageMult, buildRadar, categoryParams, econAdjustment, entityFactor, fdvFromTvl,
-  isBridgedWrappedAsset, momentumMult, parseSnapshot, recordsNoToken, score,
+  ageDays, boardIssue, buildFoldContext, buildRadar, designRow, farmNumbers, farmPlan,
+  fitLogistic, fitRidge, fnv1a, gateOdds, gateValuation, groupColumns, homeChain,
+  isMcapAnomaly, isPlaceholder, mulberry32, parseSnapshot, peerComparables, predictLogistic,
+  predictRidge, recordsNoToken, recordsToken, scoreProtocol, solveLinear, termContributions,
+  tokenEvidence,
 } from '../lib/model.ts';
 import { resolveSnapshot, SKIP_NO_SNAPSHOT } from './snapshot.mjs';
 
@@ -35,147 +40,44 @@ function snapshotOf(protocols, watchlist = []) {
   return JSON.stringify({ as_of: AS_OF, source: 'test', floor_usd: 5_000_000, protocols, watchlist });
 }
 
-function assertFiniteScore(p) {
-  const s = score(p, AS_OF);
-  assert.ok(Number.isFinite(s.ev) && s.ev > 0, `EV not finite/positive for ${JSON.stringify(p)}`);
-  assert.ok(Number.isFinite(s.fdvIfLaunched) && s.fdvIfLaunched > 0, 'FDV must stay finite and positive');
-  assert.ok(s.pLaunch >= 0.01 && s.pLaunch <= 0.95, `P(launch) ${s.pLaunch} outside its clamp`);
-  for (const [key, value] of Object.entries(s.factors)) {
-    if (typeof value === 'number') assert.ok(Number.isFinite(value), `factor ${key} not finite`);
-  }
-  return s;
-}
+// --- the strict token rule --------------------------------------------------
 
-test('a normal snapshot-shaped row scores a finite, positive EV inside the clamps', () => {
-  assertFiniteScore(protocol());
-});
-
-test('kernel checkpoint: a $100M Derivatives protocol has FDV_tvl of exactly $220M', () => {
-  // anchor 2.20 x $100M x (effective TVL $100M / $100M)^0.68 — the reference
-  // size, so the power term is 1 and the anchor is the whole answer.
-  const { effectiveTvl, fdvTvl } = fdvFromTvl('Derivatives', 100_000_000);
-  assert.equal(effectiveTvl, 100_000_000);
-  assert.ok(Math.abs(fdvTvl - 220_000_000) < 0.01, `FDV_tvl ${fdvTvl}`);
-  const s = score(protocol({ category: 'Derivatives', tvl_usd: 100_000_000 }), AS_OF);
-  assert.ok(Math.abs(s.factors.fdv_tvl - 220_000_000) < 0.01);
-});
-
-test('kernel checkpoints: the category table and its default row', () => {
-  assert.deepEqual(categoryParams('Risk Curators'), { haircut: 0.25, anchor: 0.22, beta: 0.72, pCat: 0.15 });
-  assert.deepEqual(categoryParams('CEX'), { haircut: 0.1, anchor: 0.05, beta: 0.7, pCat: 0.02 });
-  assert.deepEqual(categoryParams(null), { haircut: 0.8, anchor: 0.6, beta: 0.72, pCat: 0.35 });
-  assert.deepEqual(categoryParams('No Such Category'), categoryParams(null));
-  // The effective-TVL floor: a tiny TVL is priced as $500K, never as zero.
-  assert.equal(fdvFromTvl('Dexs', 10_000).effectiveTvl, 500_000);
-});
-
-test('P(launch) clamps hold at both ends', () => {
-  // CEX base rate 0.02 with a 60+ month age hazard decays below the floor.
-  const old = score(protocol({ category: 'CEX', listed_at: '2019-01-01' }), AS_OF);
-  assert.equal(old.pLaunch, 0.01);
-  // Nothing in the table can exceed the cap, and the clamp guarantees it.
-  const young = score(protocol({ category: 'Derivatives', listed_at: '2026-10-01' }), AS_OF);
-  assert.ok(young.pLaunch <= 0.95);
-  assert.ok(Math.abs(young.pLaunch - 0.62) < 1e-9, 'a young Derivatives protocol keeps its class rate');
-});
-
-test('zero and negative TVL still score finite (the $500K effective-TVL floor)', () => {
-  assertFiniteScore(protocol({ tvl_usd: 0 }));
-  assertFiniteScore(protocol({ tvl_usd: -50_000_000 }));
-});
-
-test('missing and null optional fields fall back instead of poisoning the score', () => {
-  assertFiniteScore(protocol({ change_7d: null, listed_at: null, category: null, mcap_usd: null }));
-  const bare = protocol();
-  delete bare.change_7d;
-  const snap = parseSnapshot(snapshotOf([bare]));
-  assert.equal(snap.protocols[0].change_7d, null);
-  assertFiniteScore(snap.protocols[0]);
-});
-
-test('M_age has no step at five years: the decay runs on to its 0.40 floor', () => {
-  // At 60 months the linear decay reads 0.45; past that it keeps decaying
-  // at the same slope until it reaches 0.40, flat after that — a protocol
-  // listed a month past five years must not lose a 0.05 step overnight.
-  assert.ok(Math.abs(ageMult(60) - 0.45) < 1e-12, `ageMult(60) ${ageMult(60)}`);
-  assert.ok(Math.abs(ageMult(61) - (0.45 - 0.55 / 36)) < 1e-12, `ageMult(61) ${ageMult(61)}`);
-  assert.ok(Math.abs(ageMult(63) - (0.45 - 3 * 0.55 / 36)) < 1e-12, `ageMult(63) ${ageMult(63)}`);
-  assert.equal(ageMult(200), 0.4);
-  assert.equal(ageMult(1200), 0.4);
-  for (let m = 55; m < 70; m++) assert.ok(ageMult(m + 1) <= ageMult(m), `ageMult rises at ${m}`);
-});
-
-test('farmer yield spreads the pool over the row’s own effective TVL, no $5M floor', () => {
-  // A small protocol (Yield, $1M TVL → $550K effective) used to have its
-  // yield computed over a $5M denominator, understating it ~9x. The floor
-  // on effective TVL itself ($500K) already bounds the denominator.
-  const small = protocol({ slug: 'tiny-yield', name: 'Tiny Yield', category: 'Yield', tvl_usd: 1_000_000 });
-  const radar = buildRadar(parseSnapshot(snapshotOf([small])));
-  const row = radar.rows[0];
-  const s = score(small, AS_OF);
-  assert.equal(s.effectiveTvl, 550_000);
-  const expected = Math.round((row.est_airdrop_pool_usd / s.effectiveTvl) * 10_000);
-  assert.equal(row.farmer_yield_bps, expected, `yield ${row.farmer_yield_bps} vs ${expected}`);
-  assert.ok(row.farmer_yield_bps > 100, 'a small pool over a small TVL reads as a real yield');
-});
-
-test('momentum is winsorized: the snapshot extremes stay inside [0.74, 1.42]', () => {
-  assert.equal(momentumMult(null), 1);
-  assert.ok(Math.abs(momentumMult(4448.5) - 1.42) < 1e-9, 'a +4448.5% week clamps to the cap');
-  const crashed = momentumMult(-72.7);
-  assert.ok(crashed > 0.74 && crashed < 0.9, `crashed momentum ${crashed}`);
-  assert.ok(Math.abs(momentumMult(0) - 1) < 1e-12);
-});
-
-test('M_econ: the no-data fallback discounts flow categories and nothing else', () => {
-  assert.equal(econAdjustment(protocol({ category: 'Dexs' }), 100e6), 0.92);
-  assert.equal(econAdjustment(protocol({ category: 'Lending' }), 100e6), 0.92);
-  assert.equal(econAdjustment(protocol({ category: 'CDP' }), 100e6), 1.0);
-  assert.equal(econAdjustment(protocol({ category: null }), 100e6), 1.0);
-});
-
-test('M_econ: with fee data the blend runs, winsorized against FDV_tvl', () => {
-  // $10M of fees in 30 days annualizes to ~$121.7M; at the 12x spot-DEX
-  // multiple that is ~$1.46B, winsorized to 6 x FDV_tvl = $600M, then
-  // blended at w = 0.65 for Dexs: M_econ = (600/100)^0.65.
-  const rich = econAdjustment(protocol({ category: 'Dexs', fees_30d: 10_000_000 }), 100e6);
-  assert.ok(Math.abs(rich - Math.pow(6, 0.65)) < 1e-9, `blend ${rich}`);
-  // Trivial fee data (annualized <= $10K) falls back to w = 0 behaviour:
-  // the documented discount, not a fabricated blend.
-  assert.equal(econAdjustment(protocol({ category: 'Dexs', fees_30d: 100 }), 100e6), 0.92);
-  assert.equal(econAdjustment(protocol({ category: 'Dexs', fees_30d: NaN }), 100e6), 0.92);
-});
-
-test('f_entity: the named non-launchers and the pass-through name rule', () => {
-  assert.equal(entityFactor(protocol({ slug: 'usdd', name: 'USDD' })), 0.04);
-  assert.equal(entityFactor(protocol({ slug: 'gauntlet', name: 'Gauntlet' })), 0.18);
-  assert.equal(entityFactor(protocol({ slug: 'steakhouse-financial', name: 'Steakhouse Financial' })), 0.18);
-  assert.equal(entityFactor(protocol({ slug: 'sentora-curator', name: 'Sentora Curator' })), 0.18);
-  assert.equal(entityFactor(protocol({ slug: 'x', name: 'Wrapped Example Token' })), 0.3);
-  assert.equal(entityFactor(protocol({ slug: 'x', name: 'Example Staking Pool' })), 0.3);
-  assert.equal(entityFactor(protocol()), 1);
-});
-
-test('empty chains are safe: the chain term takes the neutral 0.95', () => {
-  const s = assertFiniteScore(protocol({ chains: [] }));
-  assert.equal(s.factors.m_chain, 0.95);
-});
-
-test('an unrecorded listing date is treated as 12 months, a future date as 0', () => {
-  assert.equal(ageDays(AS_OF, null), null);
-  assert.equal(ageDays(AS_OF, 'not-a-date'), null);
-  assert.equal(ageDays(AS_OF, '2027-01-01'), 0);
-  const { factors } = score(protocol({ listed_at: null }), AS_OF);
-  assert.equal(factors.age_months, 12);
-  assert.equal(factors.age_recorded, false);
-  assert.equal(factors.f_age_hazard, 1);
-});
-
-test('recordsNoToken requires both token fields to be null', () => {
+test('the strict token rule: any one of gecko_id, symbol or mcap > 0 marks a token', () => {
   assert.equal(recordsNoToken(protocol()), true);
+  assert.equal(recordsToken(protocol()), false);
   assert.equal(recordsNoToken(protocol({ gecko_id: 'example' })), false);
   assert.equal(recordsNoToken(protocol({ symbol: 'EXM' })), false);
+  assert.equal(recordsNoToken(protocol({ mcap_usd: 1 })), false);
+  assert.equal(recordsNoToken(protocol({ mcap_usd: 0 })), true, 'mcap of exactly 0 is not a token');
 });
+
+test('placeholders never count as a token', () => {
+  for (const placeholder of ['-', 'N/A', 'null', '']) {
+    assert.equal(isPlaceholder(placeholder), true, placeholder);
+    assert.equal(recordsNoToken(protocol({ gecko_id: placeholder, symbol: placeholder })), true);
+  }
+  assert.equal(isPlaceholder(null), true);
+  assert.equal(isPlaceholder('EXM'), false);
+});
+
+test('the mcap > 0 anomaly: identifiers null but mcap positive counts as tokenized', () => {
+  const anomaly = protocol({ slug: 'anomaly-one', name: 'Anomaly One', mcap_usd: 45_000_000 });
+  assert.equal(isMcapAnomaly(anomaly), true);
+  assert.equal(recordsToken(anomaly), true);
+  assert.equal(recordsNoToken(anomaly), false);
+  assert.match(tokenEvidence(anomaly), /mcap_usd/);
+  // A tokenized row with a real identifier is not an anomaly.
+  assert.equal(isMcapAnomaly(protocol({ gecko_id: 'x', mcap_usd: 1 })), false);
+  assert.equal(isMcapAnomaly(protocol()), false);
+});
+
+test('tokenEvidence names the condition that caught the protocol', () => {
+  assert.match(tokenEvidence(protocol({ gecko_id: 'abc' })), /gecko_id abc/);
+  assert.match(tokenEvidence(protocol({ symbol: 'EXM' })), /symbol EXM/);
+  assert.equal(tokenEvidence(protocol()), 'no token recorded');
+});
+
+// --- parsing and small math ---------------------------------------------------
 
 test('parseSnapshot rejects a non-finite tvl_usd (a JSON 1e999 literal)', () => {
   const text = snapshotOf([protocol()]).replace('"tvl_usd":120000000', '"tvl_usd":1e999');
@@ -189,7 +91,6 @@ test('parseSnapshot defaults malformed chains/category instead of throwing later
   const snap = parseSnapshot(snapshotOf([raw]));
   assert.deepEqual(snap.protocols[0].chains, []);
   assert.equal(snap.protocols[0].category, null);
-  assertFiniteScore(snap.protocols[0]);
 });
 
 test('parseSnapshot refuses structurally malformed snapshots', () => {
@@ -197,186 +98,315 @@ test('parseSnapshot refuses structurally malformed snapshots', () => {
   assert.throws(() => parseSnapshot(snapshotOf([{ name: 'No Slug', tvl_usd: 1 }])), /missing its slug/);
 });
 
-test('buildRadar ranks a small synthetic field with ordered, clamped values', () => {
-  const field = [
-    protocol({ slug: 'big', name: 'Big', tvl_usd: 900_000_000 }),
-    protocol({ slug: 'mid', name: 'Mid', tvl_usd: 90_000_000, category: 'Dexs' }),
-    protocol({ slug: 'small', name: 'Small', tvl_usd: 9_000_000, category: 'CEX', chains: [] }),
-    protocol({ slug: 'live-one', name: 'Live', gecko_id: 'live', symbol: 'LIVE', mcap_usd: 5e8 }),
+test('ageDays counts whole days to as_of, nulls and bad dates stay null', () => {
+  assert.equal(ageDays(AS_OF, null), null);
+  assert.equal(ageDays(AS_OF, 'not-a-date'), null);
+  assert.equal(ageDays(AS_OF, '2027-01-01'), 0);
+  assert.equal(ageDays(AS_OF, '2026-11-13'), 1);
+  assert.equal(ageDays(AS_OF, '2024-06-01'), 896);
+});
+
+test('mulberry32 is deterministic: the same seed replays the same stream', () => {
+  const a = mulberry32(20261114);
+  const b = mulberry32(20261114);
+  const c = mulberry32(7);
+  const seqA = [a(), a(), a(), a(), a()];
+  const seqB = [b(), b(), b(), b(), b()];
+  assert.deepEqual(seqA, seqB);
+  assert.notDeepEqual(seqA, [c(), c(), c(), c(), c()]);
+  for (const v of seqA) assert.ok(v >= 0 && v < 1);
+});
+
+test('solveLinear solves a known 2x2 system', () => {
+  const x = solveLinear([[2, 1], [1, 3]], [5, 10]);
+  assert.ok(Math.abs(x[0] - 1) < 1e-9 && Math.abs(x[1] - 3) < 1e-9, `x = ${x}`);
+});
+
+test('fnv1a is deterministic and spreads distinct chains across folds', () => {
+  assert.equal(fnv1a('Ethereum'), fnv1a('Ethereum'));
+  const folds = new Set(['Ethereum', 'Solana', 'Arbitrum', 'Base', 'Polygon', 'Avalanche', 'Optimism', 'Sui'].map((c) => fnv1a(c) % 5));
+  assert.ok(folds.size > 1, 'all chains must not land in one fold');
+});
+
+test('fitRidge recovers a near-perfect linear fit', () => {
+  const X = [[1], [2], [3], [4], [5], [6], [7], [8]];
+  const y = X.map(([v]) => 2 * v + 1);
+  const fit = fitRidge(X, y, 0.01);
+  for (let i = 0; i < X.length; i++) {
+    assert.ok(Math.abs(predictRidge(fit, X[i]) - y[i]) < 0.05, `ridge miss at ${X[i]}`);
+  }
+});
+
+test('fitLogistic separates two clean classes and stays inside (0, 1)', () => {
+  const X = [[-3], [-2], [-1], [1], [2], [3]];
+  const y = [0, 0, 0, 1, 1, 1];
+  const fit = fitLogistic(X, y, 0.1);
+  assert.ok(predictLogistic(fit, [[-3]]) < 0.2, 'low end must score low');
+  assert.ok(predictLogistic(fit, [[3]]) > 0.8, 'high end must score high');
+});
+
+// --- fold context and feature hygiene -----------------------------------------
+
+test('buildFoldContext imputes missing age/change at the training median, never from test rows', () => {
+  const train = [
+    protocol({ slug: 'a', listed_at: '2024-01-01', change_7d: 10 }),
+    protocol({ slug: 'b', listed_at: '2024-06-01', change_7d: -5 }),
+    protocol({ slug: 'c', listed_at: null, change_7d: null }),
   ];
-  const radar = buildRadar(parseSnapshot(snapshotOf(field, ['mid'])));
-  assert.equal(radar.rows.length, 3, 'the token-bearing protocol is set aside, not ranked');
-  assert.deepEqual(radar.rows.map((r) => r.rank), [1, 2, 3]);
-  for (let i = 1; i < radar.rows.length; i++) {
-    assert.ok(radar.rows[i].implied_value_usd <= radar.rows[i - 1].implied_value_usd, 'values non-increasing');
+  const ctx = buildFoldContext(train, AS_OF, (p) => (recordsToken(p) ? 1 : 0), (p) => p.chains);
+  // ln(age) median of the two dated rows: ln(1048) and ln(896) -> ~6.88.
+  assert.ok(ctx.ageMedian > 6.8 && ctx.ageMedian < 6.9, `ageMedian ${ctx.ageMedian}`);
+  const missing = protocol({ slug: 'd', listed_at: null, change_7d: null });
+  const ageCols = groupColumns(missing, 'age', ctx);
+  assert.equal(ageCols[0], ctx.ageMedian);
+  assert.equal(ageCols[2], 1, 'missing-age flag must be set');
+  const chgCols = groupColumns(missing, 'chg', ctx);
+  assert.equal(chgCols[1], 1, 'missing-change flag must be set');
+});
+
+test('designRow lays groups out in FEATURE_GROUPS order regardless of set order', () => {
+  const ctx = buildFoldContext([protocol()], AS_OF, () => 0, (p) => p.chains);
+  const p = protocol();
+  const forward = designRow(p, ['ln_tvl', 'chg'], ctx);
+  const reversed = designRow(p, ['chg', 'ln_tvl'], ctx);
+  assert.deepEqual(forward, reversed);
+});
+
+test('term contributions sum to the model prediction (intercept + terms = prediction)', () => {
+  const train = Array.from({ length: 40 }, (_, i) =>
+    protocol({
+      slug: `t${i}`,
+      tvl_usd: 5_000_000 * (i + 1),
+      mcap_usd: i % 2 === 0 ? 10_000_000 * (i + 1) : null,
+      gecko_id: i % 2 === 0 ? `t${i}` : null,
+      symbol: i % 2 === 0 ? `T${i}` : null,
+    }),
+  );
+  const valuation = gateValuation(train.filter((p) => p.mcap_usd !== null), AS_OF);
+  const odds = gateOdds(train, AS_OF);
+  const p = train[3];
+  const vTerms = termContributions(p, valuation.groups, valuation.ctx, valuation.fit);
+  const yHat = predictRidge(valuation.fit, designRow(p, valuation.groups, valuation.ctx));
+  assert.ok(Math.abs(valuation.fit.intercept + vTerms.reduce((a, t) => a + t.contribution, 0) - yHat) < 1e-9);
+  const oTerms = termContributions(p, odds.groups, odds.ctx, odds.fit);
+  const z = odds.fit.intercept + oTerms.reduce((a, t) => a + t.contribution, 0);
+  assert.ok(Math.abs(1 / (1 + Math.exp(-z)) - predictLogistic(odds.fit, designRow(p, odds.groups, odds.ctx))) < 1e-9);
+});
+
+// --- gating on a synthetic field with a known signal ---------------------------
+
+test('gating keeps a real signal and drops pure noise (synthetic field)', () => {
+  // Valuation: ln(mcap/TVL) is exactly linear in ln(TVL) plus tiny noise;
+  // odds: has_token is exactly the Lending category. Every other term is noise.
+  const rng = mulberry32(99);
+  const field = [];
+  for (let i = 0; i < 160; i++) {
+    const tvl = 5_000_000 * Math.exp(rng() * 6);
+    const isLending = i % 2 === 0;
+    const hasToken = isLending;
+    const mcap = hasToken ? tvl * Math.exp(1 - 0.5 * Math.log(tvl / 1e6) + (rng() - 0.5) * 0.05) : null;
+    field.push(
+      protocol({
+        slug: `syn-${i}`,
+        name: `Synthetic ${i}`,
+        category: isLending ? 'Lending' : 'Dexs',
+        chains: ['Ethereum'],
+        tvl_usd: Math.round(tvl),
+        change_7d: (rng() - 0.5) * 200,
+        mcap_usd: mcap === null ? null : Math.round(mcap),
+        listed_at: '2024-01-01',
+        gecko_id: hasToken ? `syn-${i}` : null,
+        symbol: hasToken ? `S${i}` : null,
+      }),
+    );
   }
-  assert.equal(radar.rows.find((r) => r.slug === 'mid').watchlist, true);
-  assert.equal(radar.live.length, 1);
-  assert.equal(radar.counts.protocols, 4);
-});
-
-// --- the snapshot board: the demotions v2 exists to make -----------------
-// The sealed snapshot is not vendored in this repo (see snapshot.mjs), so
-// it is loaded only when the resolver finds one; otherwise the vendored
-// demo fixture stands in, and every board test below runs against
-// whichever snapshot resolved — the fixture's TVLs are tuned so the same
-// assertions hold on it. Tests skip with a clear message only when no
-// snapshot at all is found.
-
-const SNAPSHOT_PATH = resolveSnapshot();
-const REAL = SNAPSHOT_PATH === null ? null : parseSnapshot(readFileSync(SNAPSHOT_PATH, 'utf8'));
-const BOARD = REAL === null ? null : buildRadar(REAL);
-const NEEDS_SNAPSHOT = { skip: SNAPSHOT_PATH === null ? SKIP_NO_SNAPSHOT : false };
-
-test('the real board holds all 342 pre-token rows and all 40 watchlist slugs', NEEDS_SNAPSHOT, () => {
-  assert.equal(BOARD.rows.length, 342);
-  assert.equal(BOARD.rows.filter((r) => r.watchlist).length, 40);
-  for (const slug of REAL.watchlist) {
-    assert.ok(BOARD.rows.some((r) => r.slug === slug), `watchlist slug ${slug} on the board`);
-  }
-});
-
-test('demotions: USDD is worth under $5M of EV and nowhere near the top', NEEDS_SNAPSHOT, () => {
-  const usdd = BOARD.rows.find((r) => r.slug === 'usdd');
-  assert.ok(usdd, 'USDD is on the board — rows are never deleted');
-  assert.ok(usdd.implied_value_usd < 5_000_000, `USDD EV ${usdd.implied_value_usd}`);
-  assert.ok(usdd.rank > 50, `USDD rank ${usdd.rank}`);
-  assert.ok(Math.abs(usdd.p_launch - 0.016) < 1e-9, 'P = 0.40 class rate x 0.04 entity penalty');
-});
-
-test('demotions: no Risk Curators row in the top 5, the named three outside the top 20', NEEDS_SNAPSHOT, () => {
-  assert.ok(BOARD.rows.slice(0, 5).every((r) => r.category !== 'Risk Curators'));
-  for (const slug of ['sentora-curator', 'gauntlet', 'steakhouse-financial']) {
-    const row = BOARD.rows.find((r) => r.slug === slug);
-    assert.ok(row && row.rank > 20, `${slug} rank ${row && row.rank}`);
-    assert.ok(Math.abs(row.p_launch - 0.027) < 1e-9, 'P = 0.15 class rate x 0.18 entity penalty');
-  }
-});
-
-test('f_entity v2.1: the bridged/wrapped-asset rule and its exemptions', () => {
-  const bridge = (slug, name) => protocol({ slug, name, category: 'Bridge' });
-  // Brand arm: the name begins with an exchange/custodian brand.
-  assert.equal(entityFactor(bridge('coinbase-bridge', 'Coinbase Bridge')), 0.06);
-  assert.equal(entityFactor(bridge('kraken-bitcoin', 'Kraken Bitcoin')), 0.06);
-  // Slug arm: the slug references a traded base asset as the product itself.
-  assert.equal(entityFactor(bridge('wbtc', 'WBTC')), 0.06);
-  assert.equal(entityFactor(bridge('usdt0', 'USDT0')), 0.06);
-  assert.equal(entityFactor(bridge('function-fbtc', 'Function FBTC')), 0.06);
-  // The rule is scoped to Bridge / Canonical Bridge rows only.
-  assert.equal(isBridgedWrappedAsset(protocol({ slug: 'wbtc', name: 'WBTC', category: 'Lending' })), false);
-  assert.equal(isBridgedWrappedAsset(bridge('some-bridge', 'Some Bridge')), false);
-  // Exemptions: independent interop/issuer protocols are not single wrapped assets.
-  assert.equal(entityFactor(bridge('unit', 'Unit')), 1);
-  assert.equal(entityFactor(bridge('fassets', 'FAssets')), 1);
-  // Parent-token sub-products carry their named x0.12 override.
-  assert.equal(entityFactor(bridge('ccip', 'CCIP')), 0.12);
-  assert.equal(entityFactor(bridge('aster-bridge', 'Aster Bridge')), 0.12);
-  assert.equal(entityFactor(protocol({ slug: 'gmx-solana', name: 'GMX Solana', category: 'Derivatives' })), 0.12);
-});
-
-test('demotions v2.1: the wrapped-asset bridges leave the podium', NEEDS_SNAPSHOT, () => {
-  for (const slug of ['wbtc', 'coinbase-bridge', 'binance-bitcoin', 'usdt0']) {
-    const row = BOARD.rows.find((r) => r.slug === slug);
-    assert.ok(row, `${slug} is on the board — rows are never deleted`);
-    assert.equal(row.factors.f_entity, 0.06, `${slug} f_entity`);
-    assert.ok(row.rank > 10, `${slug} rank ${row.rank} must be outside the top 10`);
-    assert.ok(row.implied_value_usd < 60_000_000, `${slug} EV ${row.implied_value_usd}`);
-  }
-  // The rule catches every named wrapped product on this snapshot.
-  for (const slug of ['kraken-bitcoin', 'function-fbtc', 'nexus-btc', 'stacks-sbtc']) {
-    const row = BOARD.rows.find((r) => r.slug === slug);
-    assert.ok(row && row.factors.f_entity === 0.06, `${slug} f_entity ${row && row.factors.f_entity}`);
+  const valuation = gateValuation(field.filter((p) => p.mcap_usd !== null), AS_OF);
+  assert.ok(valuation.groups.includes('ln_tvl'), 'ln(TVL) is the true valuation signal and must be kept');
+  assert.ok(valuation.audit.test1Rmse < valuation.audit.baselineTest1Rmse, 'kept terms must beat the baseline');
+  const odds = gateOdds(field, AS_OF);
+  assert.ok(odds.groups.includes('cat_eb'), 'the category prior is the true odds signal and must be kept');
+  assert.ok(odds.audit.test1LogLoss < odds.audit.baselineTest1LogLoss, 'kept odds terms must beat the baseline');
+  // A term that fails either test is reported rejected, never silently kept.
+  for (const term of [...valuation.audit.terms, ...odds.audit.terms]) {
+    if (!term.kept) assert.match(term.reason, /rejected by held-out test/);
+    else assert.match(term.reason, /kept: improves/);
   }
 });
 
-test('demotions v2.1: parent-token sub-products fall out of contention', NEEDS_SNAPSHOT, () => {
-  for (const slug of ['ccip', 'aster-bridge']) {
-    const row = BOARD.rows.find((r) => r.slug === slug);
-    assert.ok(row, `${slug} is on the board`);
-    assert.equal(row.factors.f_entity, 0.12, `${slug} f_entity`);
-    assert.ok(row.rank > 20, `${slug} rank ${row.rank} must be outside the top 20`);
-  }
-  const gmx = BOARD.rows.find((r) => r.slug === 'gmx-solana');
-  assert.ok(gmx && gmx.factors.f_entity === 0.12, 'gmx-solana carries the x0.12 override');
+// --- scoring, board shape and farm plans ---------------------------------------
+
+test('scoreProtocol is deterministic and its P(launch) stays inside the clamps', () => {
+  const field = [protocol({ slug: 'a' }), protocol({ slug: 'b', category: 'Dexs', tvl_usd: 50_000_000 })];
+  const snap = parseSnapshot(snapshotOf(field));
+  const radar = buildRadar(snap);
+  assert.equal(radar.rows.length, 2);
+  const first = radar.rows[0];
+  assert.ok(first.p_launch >= 0.01 && first.p_launch <= 0.95);
+  assert.ok(Number.isInteger(first.implied_value_usd) && first.implied_value_usd > 0);
+  const again = buildRadar(snap);
+  assert.deepEqual(JSON.parse(JSON.stringify(radar.rows)), JSON.parse(JSON.stringify(again.rows)));
 });
 
-test('demotions v2.1: no wrapped-asset-rule protocol appears in the top 10', NEEDS_SNAPSHOT, () => {
-  const bySlug = new Map(REAL.protocols.map((p) => [p.slug, p]));
-  for (const row of BOARD.rows.slice(0, 10)) {
-    assert.equal(isBridgedWrappedAsset(bySlug.get(row.slug)), false, `${row.slug} at #${row.rank}`);
-  }
-  // The exemptions are real protocols, not dead code: both keep f_entity 1.
-  for (const slug of ['unit', 'fassets']) {
-    const row = BOARD.rows.find((r) => r.slug === slug);
-    assert.ok(row && row.factors.f_entity === 1, `${slug} stays unpenalized`);
-  }
-});
-
-test('kernel v2.2: bridge classes haircut to 0.35, anchors/betas/P_cat unchanged', () => {
-  // Bridge TVL is custodial pass-through of other chains' assets earning
-  // no protocol-owned carry, so the ownership haircut drops from 1.00 to
-  // 0.35 — between Risk Curators (0.25) and Yield wrappers (0.55). Only
-  // the haircut moves; the rest of each bridge row is untouched.
-  assert.deepEqual(categoryParams('Bridge'), { haircut: 0.35, anchor: 0.9, beta: 0.7, pCat: 0.4 });
-  assert.deepEqual(categoryParams('Cross Chain Bridge'), { haircut: 0.35, anchor: 0.9, beta: 0.7, pCat: 0.4 });
-  assert.deepEqual(categoryParams('Canonical Bridge'), { haircut: 0.35, anchor: 0.5, beta: 0.7, pCat: 0.06 });
-});
-
-test('f_entity v2.2: the three new named overrides', () => {
-  // Parent-token sub-product: TAO already trades; dTAO is its child slug.
-  assert.equal(entityFactor(protocol({ slug: 'bittensor-dtao', name: 'Bittensor dTAO', category: 'Dexs' })), 0.12);
-  // Institutional/corporate entities: Figure is a regulated corporate
-  // lender on Provenance (HASH trades) — the advisory firms' x0.18 class.
-  assert.equal(entityFactor(protocol({ slug: 'figure-markets-prime', name: 'Figure Markets Prime', category: 'Lending' })), 0.18);
-  assert.equal(entityFactor(protocol({ slug: 'figure-markets-exchange', name: 'Figure Markets Exchange', category: 'OTC Marketplace' })), 0.18);
-  // Version-marker iteration of a tokened parent brand.
-  assert.equal(entityFactor(protocol({ slug: 'rocketswap-anubis-v2', name: 'RocketSwap Anubis V2', category: 'Dexs' })), 0.12);
-});
-
-test('demotions v2.2: the named entities and the bridge haircut reshape the top', NEEDS_SNAPSHOT, () => {
-  const dtao = BOARD.rows.find((r) => r.slug === 'bittensor-dtao');
-  assert.ok(dtao, 'bittensor-dtao is on the board — rows are never deleted');
-  assert.equal(dtao.factors.f_entity, 0.12, 'bittensor-dtao f_entity');
-  assert.ok(dtao.rank > 20, `bittensor-dtao rank ${dtao.rank} must be outside the top 20`);
-
-  const prime = BOARD.rows.find((r) => r.slug === 'figure-markets-prime');
-  assert.ok(prime, 'figure-markets-prime is on the board');
-  assert.equal(prime.factors.f_entity, 0.18, 'figure-markets-prime f_entity');
-  assert.ok(prime.rank > 10, `figure-markets-prime rank ${prime.rank} must be outside the top 10`);
-
-  const rocket = BOARD.rows.find((r) => r.slug === 'rocketswap-anubis-v2');
-  assert.ok(rocket && rocket.factors.f_entity === 0.12, 'rocketswap-anubis-v2 carries the x0.12 override');
-
-  // The 0.35 bridge haircut halves the wrapped giants' priced TVL: both
-  // now sit under $30M of EV (they were ~$47.7M at a 1.00 haircut).
-  for (const slug of ['wbtc', 'coinbase-bridge']) {
-    const row = BOARD.rows.find((r) => r.slug === slug);
-    assert.ok(row.implied_value_usd < 30_000_000, `${slug} EV ${row.implied_value_usd}`);
-  }
-
-  // Unit is exempt from the wrapped-asset rule, and even after the bridge
-  // haircut it stays a genuine top-10 launch candidate.
-  const unit = BOARD.rows.find((r) => r.slug === 'unit');
-  assert.ok(unit && unit.rank <= 10, `unit rank ${unit && unit.rank} must stay in the top 10`);
-
-  // No bridge class leads the board any more.
-  const top = BOARD.rows[0];
-  assert.ok(
-    !['Bridge', 'Canonical Bridge', 'Cross Chain Bridge'].includes(top.category),
-    `#1 ${top.slug} is a ${top.category} row`,
+test('a tokenized protocol is never ranked, even with mcap > 0 and null identifiers', () => {
+  const field = [
+    protocol({ slug: 'pre', name: 'Pre' }),
+    protocol({ slug: 'anomaly', name: 'Anomaly', mcap_usd: 900_000_000 }),
+    protocol({ slug: 'live', name: 'Live', gecko_id: 'live', symbol: 'LIVE', mcap_usd: 800_000_000 }),
+  ];
+  const radar = buildRadar(parseSnapshot(snapshotOf(field, ['pre'])));
+  assert.equal(radar.rows.length, 1);
+  assert.equal(radar.rows[0].slug, 'pre');
+  assert.equal(radar.live.length, 1, 'the gecko/symbol row is the set-aside peer');
+  // boardIssue refuses a 1-row board on size alone (it needs 100+ rows),
+  // so check the size reason rather than a null here.
+  assert.match(
+    boardIssue(radar.rows, parseSnapshot(snapshotOf(field, ['pre']))) ?? '',
+    /outside 100-4000/,
   );
 });
 
-test('every real row satisfies the v2 invariants and the farm-plan gate', NEEDS_SNAPSHOT, () => {
-  for (const row of BOARD.rows) {
-    assert.ok(Number.isInteger(row.implied_value_usd) && row.implied_value_usd > 0, row.slug);
-    assert.ok(row.p_launch >= 0.01 && row.p_launch <= 0.95, `${row.slug} P ${row.p_launch}`);
-    assert.ok(row.fdv_if_launched_usd >= row.implied_value_usd, `${row.slug} FDV below EV`);
-    assert.ok(Number.isFinite(row.fdv_if_launched_usd) && Number.isFinite(row.effective_tvl_usd), row.slug);
+test('farm plans are costed from the row, and low-efficiency rows say so', () => {
+  const rich = protocol({ slug: 'giant', name: 'Giant', tvl_usd: 8_000_000_000, chains: ['Ethereum'] });
+  const small = protocol({ slug: 'tiny', name: 'Tiny', tvl_usd: 6_000_000, chains: ['Base'] });
+  const snap = parseSnapshot(snapshotOf([rich, small]));
+  const radar = buildRadar(snap);
+  for (const row of radar.rows) {
     assert.ok(row.farm_steps.length >= 3 && row.farm_steps.length <= 12, row.slug);
     for (const step of row.farm_steps) {
       const len = step.trim().length;
       assert.ok(len >= 20 && len <= 600, `${row.slug} step of ${len} chars`);
     }
   }
+  const giantRow = radar.rows.find((r) => r.slug === 'giant');
+  assert.equal(giantRow.low_capital_efficiency, true, 'an $8B TVL farm on Ethereum L1 must be low-efficiency');
+  assert.match(giantRow.farm_steps[0], /Low Capital Efficiency \/ Skip for Small Size/);
+  const tinyRow = radar.rows.find((r) => r.slug === 'tiny');
+  assert.equal(tinyRow.low_capital_efficiency, false, 'a $6M TVL farm on Base must clear the gas budget');
+});
+
+test('homeChain picks the cheapest chain in the protocol’s own list', () => {
+  assert.equal(homeChain(protocol({ chains: ['Ethereum', 'Base'] })), 'Base');
+  assert.equal(homeChain(protocol({ chains: ['Solana', 'Ethereum'] })), 'Solana');
+  assert.equal(homeChain(protocol({ chains: [] })), 'Ethereum');
+});
+
+test('peerComparables returns same-category tokenized peers with real mcaps', () => {
+  const pre = protocol({ slug: 'pre', category: 'Lending', tvl_usd: 100_000_000 });
+  const peers = [
+    protocol({ slug: 'peer-a', name: 'Peer A', category: 'Lending', tvl_usd: 90_000_000, gecko_id: 'a', symbol: 'A', mcap_usd: 50_000_000 }),
+    protocol({ slug: 'peer-b', name: 'Peer B', category: 'Dexs', tvl_usd: 110_000_000, gecko_id: 'b', symbol: 'B', mcap_usd: 60_000_000 }),
+    protocol({ slug: 'peer-c', name: 'Peer C', category: 'Lending', tvl_usd: 500_000_000, gecko_id: 'c', symbol: 'C', mcap_usd: 10_000_000 }),
+  ];
+  const out = peerComparables(pre, peers);
+  assert.equal(out.length, 3);
+  assert.equal(out[0].slug, 'peer-a', 'the same-category peer nearest in TVL comes first');
+  assert.ok(out.every((p) => p.mcap_usd > 0 && p.mcap_tvl > 0));
+});
+
+test('farmNumbers break-even math: gas divided by the mid yield rate', () => {
+  const snap = parseSnapshot(snapshotOf([protocol({ slug: 'x', chains: ['Base'] })]));
+  const radar = buildRadar(snap);
+  const row = radar.rows[0];
+  const nums = farmNumbers(
+    snap.protocols[0],
+    {
+      p: snap.protocols[0],
+      pLaunch: row.p_launch,
+      vHat: row.implied_mcap_usd,
+      vLo: row.implied_mcap_lo_usd,
+      vHi: row.implied_mcap_hi_usd,
+      ev: row.implied_value_usd,
+      valuationTerms: [],
+      oddsTerms: [],
+    },
+  );
+  assert.equal(nums.chain, 'Base');
+  assert.equal(nums.annualGas, 27 * 0.25);
+  assert.ok(nums.breakEven > 0);
+  assert.equal(nums.lowEfficiency, nums.breakEven > 25_000);
+});
+
+// --- the resolved snapshot board ------------------------------------------------
+// The sealed snapshot is not vendored in this repo (see snapshot.mjs), so it
+// is loaded only when the resolver finds one; otherwise the vendored demo
+// fixture stands in. Board-shape assertions below run against whichever
+// snapshot resolved — both hold 342 pre-token rows and a 40 watchlist —
+// while the exact fitted-term assertions run only on the sealed snapshot
+// (758 protocols), where the gates' outcome is pinned.
+
+const SNAPSHOT_PATH = resolveSnapshot();
+const REAL = SNAPSHOT_PATH === null ? null : parseSnapshot(readFileSync(SNAPSHOT_PATH, 'utf8'));
+const BOARD = REAL === null ? null : buildRadar(REAL);
+const NEEDS_SNAPSHOT = { skip: SNAPSHOT_PATH === null ? SKIP_NO_SNAPSHOT : false };
+const IS_SEALED = REAL !== null && REAL.protocols.length === 758;
+const NEEDS_SEALED = { skip: !IS_SEALED ? 'sealed snapshot (758 protocols) required — skipping fitted-term assertions' : false };
+
+test('the board holds every pre-token row and all 40 watchlist slugs', NEEDS_SNAPSHOT, () => {
+  assert.equal(BOARD.rows.length, 342);
+  assert.equal(BOARD.rows.filter((r) => r.watchlist).length, 40);
+  for (const slug of REAL.watchlist) {
+    assert.ok(BOARD.rows.some((r) => r.slug === slug), `watchlist slug ${slug} on the board`);
+  }
+  assert.equal(boardIssue(BOARD.rows, REAL), null, 'the board must pass the gate self-check');
+});
+
+test('zero tokenized rows in the pre-token ranking, and no row is deleted', NEEDS_SNAPSHOT, () => {
+  assert.equal(BOARD.audit.integrity.tokenizedInRank, 0);
+  assert.equal(BOARD.audit.integrity.nonFiniteOutputs, 0);
+  assert.equal(BOARD.audit.integrity.mcapAnomalies, 0);
+  assert.equal(BOARD.audit.integrity.watchlistTokenized, 0);
+  assert.equal(BOARD.audit.integrity.watchlistPreToken, 40);
+  assert.equal(BOARD.rows.length, BOARD.counts.pre_token);
+  assert.equal(BOARD.counts.protocols, REAL.protocols.length);
+});
+
+test('every real row satisfies the v4 invariants and the farm-plan gate', NEEDS_SNAPSHOT, () => {
+  for (const row of BOARD.rows) {
+    assert.ok(Number.isInteger(row.implied_value_usd) && row.implied_value_usd > 0, row.slug);
+    assert.ok(row.p_launch >= 0.01 && row.p_launch <= 0.95, `${row.slug} P ${row.p_launch}`);
+    assert.ok(row.implied_mcap_usd >= row.implied_value_usd, `${row.slug} implied mcap below EV`);
+    assert.ok(row.implied_mcap_lo_usd > 0 && row.implied_mcap_hi_usd >= row.implied_mcap_lo_usd, row.slug);
+    assert.ok(Number.isFinite(row.implied_mcap_usd) && Number.isFinite(row.est_airdrop_pool_usd), row.slug);
+    assert.ok(row.farm_steps.length >= 3 && row.farm_steps.length <= 12, row.slug);
+    for (const step of row.farm_steps) {
+      const len = step.trim().length;
+      assert.ok(len >= 20 && len <= 600, `${row.slug} step of ${len} chars`);
+    }
+    assert.ok(row.peers.length >= 1 && row.peers.length <= 3, `${row.slug} peers`);
+    assert.ok(row.why.length >= 5, `${row.slug} why lines`);
+  }
+  const values = new Set(BOARD.rows.map((r) => r.implied_value_usd));
+  assert.equal(values.size, BOARD.rows.length, 'no two rows share an implied value');
+});
+
+test('the fitted terms on the sealed snapshot are exactly the gated sets', NEEDS_SEALED, () => {
+  assert.deepEqual([...BOARD.audit.valuation.terms.filter((t) => t.kept).map((t) => t.group)].sort(), ['ln_tvl']);
+  assert.deepEqual([...BOARD.audit.odds.terms.filter((t) => t.kept).map((t) => t.group)].sort(), ['age', 'cat_eb', 'chg']);
+  assert.equal(BOARD.audit.odds.hazardUsed, true, 'the age term survives with a positive slope, so the hazard is used');
+  assert.ok((BOARD.audit.odds.ageSlope ?? 0) > 0);
+  assert.ok(BOARD.audit.valuation.test1Rmse < BOARD.audit.valuation.baselineTest1Rmse);
+  assert.ok(BOARD.audit.valuation.test2Rmse < BOARD.audit.valuation.baselineTest2Rmse);
+  assert.ok(BOARD.audit.odds.test1LogLoss < BOARD.audit.odds.baselineTest1LogLoss);
+  assert.ok(BOARD.audit.odds.test2LogLoss < BOARD.audit.odds.baselineTest2LogLoss);
+});
+
+test('the hazard discounts old protocols below their raw propensity', NEEDS_SEALED, () => {
+  const odds = gateOdds(REAL.protocols, REAL.as_of);
+  const valuation = gateValuation(
+    REAL.protocols.filter((p) => recordsToken(p) && p.mcap_usd !== null && p.mcap_usd > 0),
+    REAL.as_of,
+  );
+  for (const slug of ['wbtc', 'bitfinex', 'usdd']) {
+    const p = REAL.protocols.find((q) => q.slug === slug);
+    const propensity = predictLogistic(odds.fit, designRow(p, odds.groups, odds.ctx));
+    const scored = scoreProtocol(p, valuation, odds, REAL.as_of);
+    assert.ok(scored.pLaunch < propensity, `${slug}: hazard ${scored.pLaunch} must sit below propensity ${propensity}`);
+    assert.ok(scored.pLaunch >= 0.01 && scored.pLaunch <= 0.95);
+  }
+});
+
+test('the board’s top watchlist row is a genuine launch candidate, not a giant', NEEDS_SEALED, () => {
+  const watchRows = BOARD.rows.filter((r) => r.watchlist);
+  assert.ok(watchRows[0].rank <= 50, `top watchlist row at #${watchRows[0].rank}`);
+  assert.ok(watchRows.slice(0, 5).every((r) => r.tvl_usd < 5_000_000_000), 'top watchlist rows are not the multi-billion giants');
 });
