@@ -24,4 +24,5 @@ jobs:
       - name: Run the test suite
         run: npm test
 
-      # No trial build here: the sealed snapshot is not vendored, so npm start has no input in CI (real-snapshot tests skip, synthetic ones still run).
+      # No trial build here: the sealed snapshot is not vendored, so CI has
+      # no sealed input (the suite runs whole anyway, on the demo fixture).

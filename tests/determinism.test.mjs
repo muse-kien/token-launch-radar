@@ -5,7 +5,8 @@
 // A third run without --input proves the repository fallback resolves:
 // it runs from a temp copy of the repo with the resolved snapshot copied
 // into that copy's input/, because the sealed snapshot is not vendored
-// in this repo itself. All of this skips when no snapshot is available.
+// in this repo itself. All of this skips only when no snapshot at all is
+// available (the demo fixture normally stands in).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

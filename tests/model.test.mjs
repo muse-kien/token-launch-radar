@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
-  ageDays, buildRadar, categoryParams, econAdjustment, entityFactor, fdvFromTvl,
+  ageDays, ageMult, buildRadar, categoryParams, econAdjustment, entityFactor, fdvFromTvl,
   isBridgedWrappedAsset, momentumMult, parseSnapshot, recordsNoToken, score,
 } from '../lib/model.ts';
 import { resolveSnapshot, SKIP_NO_SNAPSHOT } from './snapshot.mjs';
@@ -91,6 +91,32 @@ test('missing and null optional fields fall back instead of poisoning the score'
   const snap = parseSnapshot(snapshotOf([bare]));
   assert.equal(snap.protocols[0].change_7d, null);
   assertFiniteScore(snap.protocols[0]);
+});
+
+test('M_age has no step at five years: the decay runs on to its 0.40 floor', () => {
+  // At 60 months the linear decay reads 0.45; past that it keeps decaying
+  // at the same slope until it reaches 0.40, flat after that — a protocol
+  // listed a month past five years must not lose a 0.05 step overnight.
+  assert.ok(Math.abs(ageMult(60) - 0.45) < 1e-12, `ageMult(60) ${ageMult(60)}`);
+  assert.ok(Math.abs(ageMult(61) - (0.45 - 0.55 / 36)) < 1e-12, `ageMult(61) ${ageMult(61)}`);
+  assert.ok(Math.abs(ageMult(63) - (0.45 - 3 * 0.55 / 36)) < 1e-12, `ageMult(63) ${ageMult(63)}`);
+  assert.equal(ageMult(200), 0.4);
+  assert.equal(ageMult(1200), 0.4);
+  for (let m = 55; m < 70; m++) assert.ok(ageMult(m + 1) <= ageMult(m), `ageMult rises at ${m}`);
+});
+
+test('farmer yield spreads the pool over the row’s own effective TVL, no $5M floor', () => {
+  // A small protocol (Yield, $1M TVL → $550K effective) used to have its
+  // yield computed over a $5M denominator, understating it ~9x. The floor
+  // on effective TVL itself ($500K) already bounds the denominator.
+  const small = protocol({ slug: 'tiny-yield', name: 'Tiny Yield', category: 'Yield', tvl_usd: 1_000_000 });
+  const radar = buildRadar(parseSnapshot(snapshotOf([small])));
+  const row = radar.rows[0];
+  const s = score(small, AS_OF);
+  assert.equal(s.effectiveTvl, 550_000);
+  const expected = Math.round((row.est_airdrop_pool_usd / s.effectiveTvl) * 10_000);
+  assert.equal(row.farmer_yield_bps, expected, `yield ${row.farmer_yield_bps} vs ${expected}`);
+  assert.ok(row.farmer_yield_bps > 100, 'a small pool over a small TVL reads as a real yield');
 });
 
 test('momentum is winsorized: the snapshot extremes stay inside [0.74, 1.42]', () => {
@@ -189,10 +215,13 @@ test('buildRadar ranks a small synthetic field with ordered, clamped values', ()
   assert.equal(radar.counts.protocols, 4);
 });
 
-// --- the real snapshot: the demotions v2 exists to make -------------------
+// --- the snapshot board: the demotions v2 exists to make -----------------
 // The sealed snapshot is not vendored in this repo (see snapshot.mjs), so
-// it is loaded only when the resolver finds one; every real-snapshot test
-// below skips with a clear message when none is available.
+// it is loaded only when the resolver finds one; otherwise the vendored
+// demo fixture stands in, and every board test below runs against
+// whichever snapshot resolved — the fixture's TVLs are tuned so the same
+// assertions hold on it. Tests skip with a clear message only when no
+// snapshot at all is found.
 
 const SNAPSHOT_PATH = resolveSnapshot();
 const REAL = SNAPSHOT_PATH === null ? null : parseSnapshot(readFileSync(SNAPSHOT_PATH, 'utf8'));

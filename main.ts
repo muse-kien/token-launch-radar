@@ -36,9 +36,12 @@ function fail(message: string): never {
 // --- locate the snapshot -------------------------------------------------
 // Resolution order: an explicit --input (a file, or a directory holding
 // snapshot.json) wins; then the grader's sealed /input/snapshot.json; then
-// the snapshot vendored in this repository, resolved from this file's own
-// URL so the fallback works from any working directory. The resolved path
-// is written to stderr so a run's provenance is never in doubt.
+// a snapshot you placed yourself at input/snapshot.json in this repository
+// (the checkout ships none — the sealed snapshot is grader-supplied, and
+// the demo fixture in tests/fixtures/ is for the test suite, not a run
+// input). With no snapshot anywhere the run fails: local runs must pass
+// --input. The resolved path is written to stderr so a run's provenance
+// is never in doubt.
 function resolveInput(): string {
   const arg = option('input', '');
   if (arg !== '') {
@@ -100,7 +103,7 @@ if (!pageFiles.some((n) => n.endsWith('.css')) || !pageFiles.some((n) => n.endsW
 }
 
 const shots = copyPlainFiles(join(repoDir, 'screenshots'), join(outDir, 'screenshots'));
-if (shots.length < 3 || shots.length > 4) fail(`screenshots/ holds ${shots.length} images; hand in 3`);
+if (shots.length < 3 || shots.length > 4) fail(`screenshots/ holds ${shots.length} images; hand in 3 or 4`);
 
 // The dossier goes last: the scorer rebuilds it from this very directory and
 // compares it byte for byte, so nothing may be written after it.

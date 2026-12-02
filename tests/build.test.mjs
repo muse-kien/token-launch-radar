@@ -1,10 +1,10 @@
 // Build test: run the entry program the way the grader does — into a fresh
-// temp output directory, fed the sealed snapshot resolved by
-// snapshot.mjs (the snapshot is not vendored in this repo) — and check
-// the hand-in is complete and self-contained: the dashboard and its data
-// file are written, and nothing from the development tree (tests/,
-// .github/, input/) leaks into the output. Skips when no snapshot is
-// available.
+// temp output directory, fed the snapshot resolved by snapshot.mjs (the
+// sealed snapshot when one is resolvable, else the vendored demo fixture)
+// — and check the hand-in is complete and self-contained: the dashboard and
+// its data file are written, and nothing from the development tree (tests/,
+// .github/, input/) leaks into the output. Skips only when no snapshot at
+// all is available.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

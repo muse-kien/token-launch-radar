@@ -27,10 +27,13 @@ jobs:
         with:
           node-version: 22
 
-      # The sealed snapshot is not vendored in this repo, so this build is best-effort in CI (continue-on-error when input/snapshot.json is absent).
+      # The sealed snapshot is not vendored in this repo, so Pages builds
+      # the demo board from the synthetic fixture in tests/fixtures/ —
+      # the live site shows demo data, not the sealed board. The build
+      # must succeed (no continue-on-error): a failed build must fail
+      # the deploy, not ship a stale or empty site.
       - name: Build the radar output
-        continue-on-error: true
-        run: MAKEFUN_OUTPUT_DIR=build node main.ts --input input/snapshot.json
+        run: MAKEFUN_OUTPUT_DIR=build node main.ts --input tests/fixtures/demo-snapshot.json
         env:
           NODE_OPTIONS: --experimental-strip-types
 

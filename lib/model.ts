@@ -375,7 +375,10 @@ export function ageMult(months: number): number {
   if (months < 2) return 0.55 + 0.225 * months;
   if (months <= 24) return 1 + 0.15 * Math.sin((Math.PI * (months - 2)) / 22);
   if (months <= 60) return 1 - (0.55 * (months - 24)) / 36;
-  return 0.4;
+  // Past five years the linear decay continues to its 0.40 floor instead of
+  // jumping there: at 60 months the decay reads 0.45, and it reaches 0.40
+  // at about 63 months, flat after that — no step at the boundary.
+  return Math.max(0.4, 1 - (0.55 * (months - 24)) / 36);
 }
 
 /** The launch hazard: after 30 months unlaunched, each further month decays. */
@@ -1014,7 +1017,7 @@ export function buildBoard(snapshot: Snapshot): RadarRow[] {
     previous = value;
     const share = airdropShare(p.category);
     const pool = Math.round(value * share);
-    const yieldBps = Math.round((pool / Math.max(s.effectiveTvl, 5e6)) * 10_000);
+    const yieldBps = Math.round((pool / s.effectiveTvl) * 10_000); // the pool spread over the row's own effective TVL — no floor: a $500K floor on effective TVL already bounds the denominator, and a $5M floor would understate small protocols' yield
     const tier = sybilTier(p.category, s.effectiveTvl);
     const partial = {
       implied_value_usd: value,
