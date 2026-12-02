@@ -1,7 +1,9 @@
 // Token Launch Radar — the entry program (Node 22, standard library only).
 //
-// It reads the sealed DefiLlama snapshot, ranks every protocol that records
-// no token by the fitted model in lib/model.ts, and hands in four things:
+// It reads the sealed DefiLlama snapshot, ranks the pre-token governance
+// candidates by the fitted model in lib/model.ts (inherited-token children
+// and structural custody/peg rows are set aside into audited buckets, never
+// ranked as fresh launches), and hands in four things:
 //   board.json    the ranked board the gate checks
 //   data.js       the same board, as the dashboard's data file
 //   dashboard/    the static page (copied from this repository)
@@ -136,11 +138,12 @@ const keptOdds = oddsAudit.terms.filter((t) => t.kept).map((t) => t.group).join(
 process.stdout.write(
   `token launch radar (model v4): ${snapshot.protocols.length} protocols read, ${radar.counts.live} already have a token, ` +
     `${radar.rows.length} ranked (all ${snapshot.watchlist.length} watchlist protocols covered; ` +
-    `${radar.audit.integrity.watchlistTokenized} watchlist protocols already tokenized, ${radar.audit.integrity.mcapAnomalies} mcap anomalies)\n` +
+    `${radar.audit.integrity.watchlistTokenized} watchlist protocols already tokenized, ${radar.audit.integrity.mcapAnomalies} mcap anomalies; ` +
+    `${radar.audit.integrity.inheritedExcluded} inherited-token children and ${radar.audit.integrity.structuralExcluded} structural custody/peg rows set aside)\n` +
     `token launch radar (model v4): valuation ridge on ${valAudit.nTrain} peers kept [${keptVal}] ` +
     `(held-out RMSE ${valAudit.test1Rmse.toFixed(3)} / ${valAudit.test2Rmse.toFixed(3)} vs baseline ${valAudit.baselineTest1Rmse.toFixed(3)} / ${valAudit.baselineTest2Rmse.toFixed(3)}); ` +
-    `odds logistic on ${oddsAudit.nTrain} kept [${keptOdds}] (log-loss ${oddsAudit.test1LogLoss.toFixed(3)} / ${oddsAudit.test2LogLoss.toFixed(3)}, hazard ${oddsAudit.hazardUsed ? 'used' : 'not used'})\n` +
-    `token launch radar (model v4): #1 is ${top.name} at ${grouped(top.implied_value_usd)} expected value ` +
+    `odds logistic on ${oddsAudit.nTrain} kept [${keptOdds}] (log-loss ${oddsAudit.test1LogLoss.toFixed(3)} / ${oddsAudit.test2LogLoss.toFixed(3)}, hazard ${oddsAudit.hazardUsed ? 'used' : 'not used'}, cure plateau ${oddsAudit.curePlateau.toFixed(3)})\n` +
+    `token launch radar (model v4): #1 is ${top.name} at ${grouped(top.implied_value_usd)} Peer-Median Implied EV ` +
     `(P(launch) ${(top.p_launch * 100).toFixed(1)}%, peer-implied market cap ${grouped(top.implied_mcap_usd)}); ` +
     `board.json, data.js, dashboard/ (${pageFiles.length} files), screenshots/ (${shots.length}) and dossier.json written to ${outDir}\n`,
 );

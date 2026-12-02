@@ -12,9 +12,10 @@
 //      vendored in this repository so the suite runs whole in a clean
 //      checkout. The fixture is invented data (its named rows mirror the
 //      sealed snapshot's slugs and categories, its TVLs are made up and
-//      tuned so the same board assertions hold); it stands in for the
-//      sealed snapshot only where the test asserts on the board's shape,
-//      never as the entry's run input.
+//      tuned so the same board assertions hold: 342 recordsNoToken rows,
+//      201 ranked after the inherited/structural set-asides); it stands
+//      in for the sealed snapshot only where the test asserts on the
+//      board's shape, never as the entry's run input.
 // resolveSnapshot returns the first candidate that exists, or null.
 // Tests that need a snapshot skip (with SKIP_NO_SNAPSHOT as the reason)
 // only when no candidate at all is found; synthetic-fixture tests never

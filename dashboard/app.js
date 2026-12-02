@@ -50,6 +50,8 @@
     if (body) body.innerHTML = '';
     var liveBody = el('live-body');
     if (liveBody) liveBody.innerHTML = '';
+    var excludedBody = el('excluded-body');
+    if (excludedBody) excludedBody.innerHTML = '';
   }
 
   var R = window.RADAR;
@@ -79,7 +81,7 @@
       [String(R.counts.protocols), 'protocols in the snapshot'],
       [String(R.counts.pre_token), 'record no token — ranked here'],
       [String(wl) + ' / ' + R.counts.watchlist, 'watchlist protocols covered'],
-      [compact(top.implied_value_usd), 'top expected value: ' + top.name],
+      [compact(top.implied_value_usd), 'top Peer-Median Implied EV: ' + top.name],
     ];
     el('stats').innerHTML = items.map(function (it) {
       return '<div class="stat"><b>' + esc(it[0]) + '</b><span>' + esc(it[1]) + '</span></div>';
@@ -163,6 +165,26 @@
       '<td class="num">' + compact(p.tvl_usd) + '</td><td class="num">' + compact(p.mcap_usd) + '</td></tr>';
   }).join('');
 
+  // ---- set-aside buckets -----------------------------------------------------
+  var inherited = Array.isArray(R.inheritedToken) ? R.inheritedToken : [];
+  var structural = Array.isArray(R.structuralNonLaunch) ? R.structuralNonLaunch : [];
+  var excludedNote = el('excluded-note');
+  if (excludedNote) {
+    excludedNote.textContent = inherited.length + ' rows inherit an existing token from a tokenized parent brand in the same snapshot, and ' +
+      structural.length + ' rows sit in custodial/peg structural categories; neither group is ranked as a fresh launch. Watchlist rows are never set aside.';
+  }
+  var excludedBody = el('excluded-body');
+  if (excludedBody) {
+    var excludedRows = inherited.map(function (p) {
+      return '<tr><td><span class="name">' + esc(p.name) + '</span></td><td>Inherited token</td><td>' +
+        esc(p.category || '—') + '</td><td class="num">' + compact(p.tvl_usd) + '</td><td>' + esc(p.reason) + '</td></tr>';
+    }).concat(structural.map(function (p) {
+      return '<tr><td><span class="name">' + esc(p.name) + '</span></td><td>Structural custody/peg</td><td>' +
+        esc(p.category || '—') + '</td><td class="num">' + compact(p.tvl_usd) + '</td><td>' + esc(p.reason) + '</td></tr>';
+    }));
+    excludedBody.innerHTML = excludedRows.join('');
+  }
+
   // ---- audit panel -----------------------------------------------------------
   function termTable(terms, metric1, metric2) {
     return '<table><thead><tr><th>Term</th><th>Verdict</th><th>' + metric1 + '</th><th>' + metric2 + '</th><th>Why</th></tr></thead><tbody>' +
@@ -184,9 +206,9 @@
     var html = '<h3>Valuation — ridge on ln(mcap/TVL), ' + v.nTrain + ' tokenized peers with mcap &gt; 0</h3>' +
       '<p>Intercept (mean ln(mcap/TVL)) ' + v.intercept.toFixed(3) + '. Held-out RMSE: stratified 5-fold ' +
       v.test1Rmse.toFixed(3) + ' vs intercept-only baseline ' + v.baselineTest1Rmse.toFixed(3) +
-      '; structural holdout ' + v.test2Rmse.toFixed(3) + ' vs baseline ' + v.baselineTest2Rmse.toFixed(3) +
+      '; temporal cohort holdout ' + v.test2Rmse.toFixed(3) + ' vs baseline ' + v.baselineTest2Rmse.toFixed(3) +
       '. Point estimate uses the median exp(ŷ); Duan smearing ' + v.duanSmearing.toFixed(2) +
-      ' is reported as a diagnostic only. 80% prediction interval from out-of-fold residuals: ' +
+      ' is reported as a diagnostic only — homoscedastic Duan smearing is omitted from levels for outlier robustness and leaves all ranks unchanged. 80% prediction interval from out-of-fold residuals: ' +
       v.pi80Lo.toFixed(2) + ' to +' + v.pi80Hi.toFixed(2) + ' log points.</p>' +
       termTable(v.terms, 'Test 1 RMSE', 'Test 2 RMSE') +
       '<h3>Token odds — L2 logistic on has_token, all ' + o.nTrain + ' protocols</h3>' +
@@ -197,13 +219,18 @@
       '. Out-of-fold calibration error (ECE) ' + (finite(o.ece) ? o.ece.toFixed(3) : '—') +
       '. ' + (o.hazardUsed
         ? 'The age term survived with a positive slope (' + (o.ageSlope === null ? '—' : o.ageSlope.toFixed(2)) +
-          '), so P(launch) is the 12-month conditional hazard under the stated stationarity assumption.'
+          '), so P(launch) is the 12-month conditional hazard under the cure/plateau curve (plateau c = ' +
+          (finite(o.curePlateau) ? o.curePlateau.toFixed(3) : '—') + ' from ' + o.curePlateauN +
+          ' protocols older than 3 years) and the stated stationarity assumption.'
         : 'The age term did not survive with a positive slope, so P(launch) is the calibrated peer-set propensity directly.') +
       '</p>' + termTable(o.terms, 'Test 1 log-loss', 'Test 2 log-loss') +
       '<h3>Integrity checks</h3><ul class="checks">' +
       '<li>' + g.watchlistPreToken + ' / ' + g.snapshotWatchlist + ' watchlist protocols in the pre-token rank; ' +
       g.watchlistTokenized + ' watchlist protocols already tokenized (shown separately, never ranked above a pre-token row).</li>' +
       '<li>' + g.tokenizedInRank + ' tokenized rows inside the pre-token rank (must be 0).</li>' +
+      '<li>' + (finite(g.structuralExcluded) ? g.structuralExcluded : 0) + ' non-watchlist rows in custodial/peg structural categories set aside (audited bucket, not ranked).</li>' +
+      '<li>' + (finite(g.inheritedExcluded) ? g.inheritedExcluded : 0) + ' non-watchlist rows inherit an existing token from a tokenized parent brand in the same snapshot (audited bucket, not ranked).</li>' +
+      '<li>Cure plateau c = ' + (finite(g.curePlateau) ? g.curePlateau.toFixed(3) : '—') + '; a null listed_at is imputed to the earliest recorded listing date' + (g.ageFloorDate ? ' (' + esc(g.ageFloorDate) + ')' : '') + ', never to the median age.</li>' +
       '<li>' + g.mcapAnomalies + ' snapshot rows with mcap_usd &gt; 0 but no token identifiers (anomalies, counted as tokenized).</li>' +
       '<li>' + g.nonFiniteOutputs + ' non-finite outputs (must be 0).</li>' +
       '<li>Fold splits deterministic (fixed seed 20261114); all preprocessing fitted inside each training fold.</li>' +
@@ -226,9 +253,9 @@
   }
 
   function renderDetail(r) {
-    var age = r.listed_at ? 'tracked since ' + r.listed_at : 'unrecorded — age imputed at the training median';
+    var age = r.listed_at ? 'tracked since ' + r.listed_at : 'unrecorded — age imputed to the earliest recorded listing date (pre-backfill floor)';
     var stats = [
-      [full(r.implied_value_usd), 'expected value'],
+      [full(r.implied_value_usd), 'Peer-Median Implied EV'],
       [(r.p_launch * 100).toFixed(1) + '%', 'P(launch), 12 months'],
       [full(r.implied_mcap_usd), 'peer-implied market cap'],
       [full(r.implied_mcap_lo_usd) + ' – ' + full(r.implied_mcap_hi_usd), '80% prediction interval'],
@@ -255,7 +282,7 @@
       }).join('') + '</div>' +
       '<p>Chains: ' + esc(r.chains.join(', ') || '—') + '</p>' +
       '<p class="decomp">P(launch) ' + (r.p_launch * 100).toFixed(1) + '% &times; peer-implied market cap ' +
-      esc(full(r.implied_mcap_usd)) + ' = expected value ' + esc(full(r.implied_value_usd)) + '</p>' +
+      esc(full(r.implied_mcap_usd)) + ' = Peer-Median Implied EV ' + esc(full(r.implied_value_usd)) + '</p>' +
       '<div class="detail-cols"><div>' +
       '<h3>Why this rank</h3><ul class="why">' + r.why.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul>' +
       '<h3>Valuation terms (log points)</h3>' + termsTable(r.valuationTerms, 'log pts') +

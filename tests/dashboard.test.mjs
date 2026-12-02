@@ -47,7 +47,7 @@ function boot(radar, { loadFailed = false, hash = '' } = {}) {
 }
 
 function counts(overrides = {}) {
-  return { protocols: 758, pre_token: 342, watchlist: 40, live: 416, ...overrides };
+  return { protocols: 758, pre_token: 201, watchlist: 40, live: 416, ...overrides };
 }
 
 function row(overrides = {}) {
@@ -112,6 +112,9 @@ function audit(overrides = {}) {
       ece: 0.055,
       hazardUsed: true,
       ageSlope: 1.06,
+      curePlateau: 0.79,
+      curePlateauN: 163,
+      curePlateauTokenized: 129,
       coefficients: [],
       terms: [
         { group: 'age', label: 'ln(age)', kept: true, test1: 0.59, test2: 0.63, test1Baseline: 0.64, test2Baseline: 0.7, reason: 'kept: improves out-of-sample log-loss and Brier score on both held-out tests' },
@@ -120,7 +123,7 @@ function audit(overrides = {}) {
     integrity: {
       snapshotProtocols: 758,
       snapshotWatchlist: 40,
-      preToken: 342,
+      preToken: 201,
       tokenized: 416,
       watchlistPreToken: 40,
       watchlistTokenized: 0,
@@ -129,6 +132,10 @@ function audit(overrides = {}) {
       nonFiniteOutputs: 0,
       deterministicFolds: true,
       snapshotSha256: 'abc123',
+      structuralExcluded: 123,
+      inheritedExcluded: 18,
+      curePlateau: 0.79,
+      ageFloorDate: '2021-10-20',
     },
     ...overrides,
   };
@@ -232,7 +239,7 @@ test('a normal board renders rows, stats, the set-aside list and the audit panel
   assert.match(body, /Second &lt;Protocol&gt;/, 'protocol names are escaped in the board');
   assert.ok(!body.includes('<Protocol>'), 'no raw markup from data reaches the page');
   assert.match(body, /Skip for small size/, 'low-efficiency rows carry their flag');
-  assert.match(elements.get('stats').innerHTML, /top expected value: Example/);
+  assert.match(elements.get('stats').innerHTML, /top Peer-Median Implied EV: Example/);
   assert.match(elements.get('live-body').innerHTML, /Live One/);
   assert.match(elements.get('tokenized-note').textContent, /0 of the 40 watchlist protocols record a token/);
   const auditHtml = elements.get('audit').innerHTML;
@@ -259,6 +266,33 @@ test('the detail hash route renders the protocol’s decomposition and farm plan
   assert.match(detail, /step one, long enough/);
   assert.match(detail, /ln\(TVL\)/);
   assert.equal(elements.get('detail').hidden, false);
+});
+
+test('the set-aside buckets render inherited and structural rows', () => {
+  const radar = {
+    counts: counts(),
+    rows: [row()],
+    live: [],
+    tokenizedWatchlist: [],
+    inheritedToken: [
+      { slug: 'child-one', name: 'Child One', category: 'Liquid Staking', tvl_usd: 100_000_000, brandToken: 'parent', parentSlugs: ['parent'], reason: 'shares the distinctive brand token "parent" with tokenized parent' },
+    ],
+    structuralNonLaunch: [
+      { slug: 'custody-one', name: 'Custody One', category: 'CEX', tvl_usd: 200_000_000, reason: 'category CEX is a custodial/peg structural category' },
+    ],
+    audit: audit(),
+  };
+  const { elements } = boot(radar);
+  assert.match(elements.get('excluded-note').textContent, /1 rows inherit an existing token/);
+  assert.match(elements.get('excluded-body').innerHTML, /Child One/);
+  assert.match(elements.get('excluded-body').innerHTML, /Custody One/);
+  assert.match(elements.get('excluded-body').innerHTML, /Inherited token/);
+  assert.match(elements.get('excluded-body').innerHTML, /Structural custody\/peg/);
+  const auditHtml = elements.get('audit').innerHTML;
+  assert.match(auditHtml, /123 non-watchlist rows in custodial\/peg structural categories/);
+  assert.match(auditHtml, /18 non-watchlist rows inherit an existing token/);
+  assert.match(auditHtml, /Cure plateau c = 0\.790/);
+  assert.match(auditHtml, /2021-10-20/);
 });
 
 test('the watchlist filter hash route checks the watchlist box and filters', () => {

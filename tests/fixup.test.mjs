@@ -1,0 +1,409 @@
+// Fix-up tests for the v4 QA round (2026-12-02): legacy-age imputation,
+// snapshot-internal brand inheritance, the structural custody/peg bucket,
+// the cure/plateau hazard, the boardIssue watchlist contradiction, and
+// the null/zero/empty-field guards. Every test here runs on synthetic
+// snapshots (invented brands such as Zorblax, never the sealed snapshot's
+// real names) except the sealed-snapshot checks, which are pinned to the
+// 758-protocol snapshot and skip otherwise.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+import {
+  ageDays, boardIssue, buildFoldContext, buildRadar, conditionalHazard,
+  curePlateauEstimate, earliestListedAgeDays, earliestListedDate,
+  gateOdds, gateValuation, groupColumns, homeChain, inheritedTokenRows,
+  isStructuralNonLauncher, parseSnapshot, predictLogistic, designRow,
+  recordsNoToken, recordsToken, scoreProtocol, signedLogChange,
+  structuralBucketRows, STRUCTURAL_CATEGORIES,
+} from '../lib/model.ts';
+import { resolveSnapshot, SKIP_NO_SNAPSHOT } from './snapshot.mjs';
+
+const AS_OF = '2026-11-14';
+
+function protocol(overrides = {}) {
+  return {
+    slug: 'example-protocol',
+    name: 'Example Protocol',
+    category: 'Lending',
+    chains: ['Ethereum'],
+    tvl_usd: 120_000_000,
+    change_7d: 3.2,
+    mcap_usd: null,
+    listed_at: '2024-06-01',
+    gecko_id: null,
+    symbol: null,
+    ...overrides,
+  };
+}
+
+function snapshotOf(protocols, watchlist = []) {
+  return JSON.stringify({ as_of: AS_OF, source: 'test', floor_usd: 5_000_000, protocols, watchlist });
+}
+
+/** A field with enough tokenized peers to fit both models on. */
+function fittableField(extra = []) {
+  const field = [];
+  for (let i = 0; i < 12; i++) {
+    field.push(
+      protocol({
+        slug: `peer-${i}`,
+        name: `Peer ${i}`,
+        category: i % 2 === 0 ? 'Lending' : 'Dexs',
+        tvl_usd: 20_000_000 * (i + 1),
+        mcap_usd: 10_000_000 * (i + 1),
+        gecko_id: `peer-${i}`,
+        symbol: `P${i}`,
+        listed_at: i % 2 === 0 ? '2022-01-01' : '2025-01-01',
+      }),
+    );
+  }
+  for (let i = 0; i < 18; i++) {
+    field.push(
+      protocol({
+        slug: `pre-${i}`,
+        name: `Pre ${i}`,
+        category: ['Lending', 'Dexs', 'RWA', 'Yield'][i % 4],
+        tvl_usd: 8_000_000 * (i + 1),
+        listed_at: '2025-06-01',
+      }),
+    );
+  }
+  field.push(...extra);
+  return field;
+}
+
+// --- A1: null listed_at is a legacy protocol, not a young startup ----------
+
+test('null listed_at imputes to the earliest recorded listing date (legacy floor)', () => {
+  const train = [
+    protocol({ slug: 'old', listed_at: '2021-10-20' }),
+    protocol({ slug: 'mid', listed_at: '2024-06-01' }),
+    protocol({ slug: 'nulls', listed_at: null }),
+  ];
+  assert.equal(earliestListedAgeDays(train, AS_OF), 1851);
+  assert.equal(earliestListedDate(train), '2021-10-20');
+  const ctx = buildFoldContext(train, AS_OF, (p) => (recordsToken(p) ? 1 : 0), (p) => p.chains);
+  assert.equal(ctx.ageFloorDays, 1851);
+  assert.equal(ctx.ageFloorDate, '2021-10-20');
+  // A null-date row is scored as 1851 days old — the floor — with the
+  // missing-age flag set, never at the ~2-year median age.
+  const cols = groupColumns(protocol({ listed_at: null }), 'age', ctx);
+  assert.equal(cols[0], Math.log(1851));
+  assert.equal(cols[2], 1);
+  // A dated row is untouched by the floor.
+  const dated = groupColumns(protocol({ listed_at: '2024-06-01' }), 'age', ctx);
+  assert.equal(dated[0], Math.log(896));
+  assert.equal(dated[2], 0);
+});
+
+test('earliestListedAgeDays is null when no row carries a date', () => {
+  assert.equal(earliestListedAgeDays([protocol({ listed_at: null })], AS_OF), null);
+  assert.equal(earliestListedDate([protocol({ listed_at: null })]), null);
+  const ctx = buildFoldContext([protocol({ listed_at: null })], AS_OF, () => 0, (p) => p.chains);
+  assert.equal(ctx.ageFloorDays, 365, 'with no dates at all the floor falls back to one year');
+});
+
+// --- A2: snapshot-internal brand inheritance (invented brand, no real names) -
+
+test('a child wrapper of a tokenized parent brand inherits existing-token status', () => {
+  const parent = protocol({
+    slug: 'zorblax-finance',
+    name: 'Zorblax Finance',
+    category: 'Dexs',
+    gecko_id: 'zorblax',
+    symbol: 'ZRX',
+    mcap_usd: 50_000_000,
+    listed_at: '2023-01-01',
+  });
+  const child = protocol({ slug: 'zorblax-staking', name: 'Zorblax Staking', category: 'Dexs' });
+  const vault = protocol({ slug: 'zorblax-vaults', name: 'Zorblax Vaults', category: 'Yield' });
+  const unrelated = protocol({ slug: 'other-protocol', name: 'Other Protocol', category: 'Dexs' });
+  const snap = parseSnapshot(snapshotOf([parent, child, vault, unrelated]));
+  const inherited = inheritedTokenRows(snap);
+  assert.equal(inherited.length, 2);
+  assert.deepEqual(inherited.map((r) => r.slug), ['zorblax-staking', 'zorblax-vaults']);
+  assert.equal(inherited[0].brandToken, 'zorblax');
+  assert.deepEqual(inherited[0].parentSlugs, ['zorblax-finance']);
+  // The children leave the board; the unrelated protocol stays.
+  const radar = buildRadar(parseSnapshot(snapshotOf(fittableField([parent, child, vault, unrelated]))));
+  assert.ok(!radar.rows.some((r) => r.slug === 'zorblax-staking'));
+  assert.ok(!radar.rows.some((r) => r.slug === 'zorblax-vaults'));
+  assert.ok(radar.rows.some((r) => r.slug === 'other-protocol'));
+  assert.equal(radar.inheritedToken.length, 2);
+});
+
+test('inheritance needs a tokenized parent: an untokenized brand does not inherit', () => {
+  const parent = protocol({ slug: 'zorblax-finance', name: 'Zorblax Finance', category: 'Dexs' });
+  const child = protocol({ slug: 'zorblax-staking', name: 'Zorblax Staking', category: 'Dexs' });
+  const snap = parseSnapshot(snapshotOf([parent, child]));
+  assert.equal(inheritedTokenRows(snap).length, 0);
+});
+
+test('inheritance exempts watchlist rows: a watchlist child stays on the board', () => {
+  const parent = protocol({
+    slug: 'zorblax-finance',
+    name: 'Zorblax Finance',
+    category: 'Dexs',
+    gecko_id: 'zorblax',
+    symbol: 'ZRX',
+    mcap_usd: 50_000_000,
+  });
+  const child = protocol({ slug: 'zorblax-staking', name: 'Zorblax Staking', category: 'Dexs' });
+  const snap = parseSnapshot(snapshotOf(fittableField([parent, child]), ['zorblax-staking']));
+  assert.equal(inheritedTokenRows(snap).length, 0, 'a watchlist row is never inherited away');
+  const radar = buildRadar(snap);
+  assert.ok(radar.rows.some((r) => r.slug === 'zorblax-staking'));
+});
+
+// --- A3: structural custody/peg bucket (category column only) ---------------
+
+test('CEX and bridge rows are set aside as structural non-launchers; DeFi rows stay', () => {
+  const cex = protocol({ slug: 'central-exchange', name: 'Central Exchange', category: 'CEX' });
+  const bridge = protocol({ slug: 'some-bridge', name: 'Some Bridge', category: 'Bridge' });
+  const lst = protocol({ slug: 'some-lst', name: 'Some LST', category: 'Liquid Staking' });
+  const lending = protocol({ slug: 'real-lending', name: 'Real Lending', category: 'Lending' });
+  const snap = parseSnapshot(snapshotOf(fittableField([cex, bridge, lst, lending])));
+  assert.equal(isStructuralNonLauncher(cex), true);
+  assert.equal(isStructuralNonLauncher(bridge), true);
+  assert.equal(isStructuralNonLauncher(lst), true);
+  assert.equal(isStructuralNonLauncher(lending), false);
+  assert.equal(isStructuralNonLauncher(protocol({ category: null })), false);
+  const bucket = structuralBucketRows(snap);
+  assert.deepEqual(bucket.map((r) => r.slug), ['central-exchange', 'some-bridge', 'some-lst']);
+  const radar = buildRadar(snap);
+  assert.ok(!radar.rows.some((r) => r.slug === 'central-exchange'));
+  assert.ok(!radar.rows.some((r) => r.slug === 'some-bridge'));
+  assert.ok(radar.rows.some((r) => r.slug === 'real-lending'));
+  assert.equal(radar.structuralNonLaunch.length, 3);
+});
+
+test('the structural bucket exempts watchlist rows', () => {
+  const cex = protocol({ slug: 'central-exchange', name: 'Central Exchange', category: 'CEX' });
+  const snap = parseSnapshot(snapshotOf(fittableField([cex]), ['central-exchange']));
+  assert.equal(structuralBucketRows(snap).length, 0);
+  assert.ok(buildRadar(snap).rows.some((r) => r.slug === 'central-exchange'));
+});
+
+test('every structural category is a category-column value, never a name list', () => {
+  for (const category of STRUCTURAL_CATEGORIES) {
+    assert.equal(typeof category, 'string');
+    assert.ok(!/\s/.test(category) || category.includes(' '), 'categories are column values');
+  }
+  assert.ok(STRUCTURAL_CATEGORIES.has('CEX'));
+  assert.ok(STRUCTURAL_CATEGORIES.has('Bridge'));
+  assert.ok(STRUCTURAL_CATEGORIES.has('Liquid Staking'));
+});
+
+// --- A4 + B2: cure/plateau hazard and its saturation guard ------------------
+
+test('conditionalHazard collapses toward the floor under the cure plateau', () => {
+  const cured = conditionalHazard(0.9, 0.92, 0.79);
+  const uncured = conditionalHazard(0.9, 0.92, 1);
+  assert.ok(cured < uncured, `cured ${cured} must sit below uncured ${uncured}`);
+  assert.ok(cured > 0 && cured < 0.1, `cured hazard ${cured}`);
+  assert.ok(Math.abs(uncured - 0.2) < 1e-9, `uncured hazard ${uncured}`);
+});
+
+test('hazard saturation (fT = fT365 = 1.0) returns 0, never NaN', () => {
+  for (const plateau of [1, 0.79, 0.5]) {
+    const h = conditionalHazard(1, 1, plateau);
+    assert.equal(h, 0);
+    assert.ok(Number.isFinite(h));
+  }
+  assert.ok(Number.isFinite(conditionalHazard(1, 0.999, 0.79)));
+  assert.ok(Number.isFinite(conditionalHazard(0, 0, 0.79)));
+});
+
+test('curePlateauEstimate reads the mature cohort from the snapshot itself', () => {
+  const rows = [];
+  for (let i = 0; i < 20; i++) {
+    rows.push(
+      protocol({
+        slug: `old-${i}`,
+        listed_at: '2022-01-01',
+        gecko_id: i < 16 ? `old-${i}` : null,
+        symbol: i < 16 ? `O${i}` : null,
+        mcap_usd: i < 16 ? 1_000_000 : null,
+      }),
+    );
+  }
+  for (let i = 0; i < 5; i++) rows.push(protocol({ slug: `young-${i}`, listed_at: '2026-01-01' }));
+  const estimate = curePlateauEstimate(rows, AS_OF);
+  assert.equal(estimate.nOld, 20);
+  assert.equal(estimate.tokenizedOld, 16);
+  assert.ok(Math.abs(estimate.plateau - 0.8) < 1e-9);
+  const tooFew = curePlateauEstimate(rows.slice(0, 5), AS_OF);
+  assert.equal(tooFew.plateau, 1, 'fewer than 10 mature rows means no cure is applied');
+});
+
+// --- B: guards on malformed, zero and empty fields --------------------------
+
+test('signedLogChange is finite for every input, including a -100% drop', () => {
+  assert.equal(signedLogChange(null), null);
+  assert.equal(signedLogChange(undefined), null);
+  assert.equal(signedLogChange(Number.NaN), null);
+  assert.equal(signedLogChange(Number.POSITIVE_INFINITY), null);
+  const minus100 = signedLogChange(-100);
+  assert.ok(Number.isFinite(minus100), '-100% must not emit -Infinity');
+  assert.ok(minus100 < 0 && minus100 > -1);
+  assert.ok(Number.isFinite(signedLogChange(-1000000)));
+  assert.ok(Number.isFinite(signedLogChange(4448.4747)));
+});
+
+test('malformed and future listed_at never crash scoring', () => {
+  const bad = protocol({ slug: 'bad-date', listed_at: 'not-a-date' });
+  const future = protocol({ slug: 'future-date', listed_at: '2027-06-01' });
+  assert.equal(ageDays(AS_OF, 'not-a-date'), null);
+  assert.equal(ageDays(AS_OF, '2027-06-01'), 0);
+  const snap = parseSnapshot(snapshotOf(fittableField([bad, future])));
+  const radar = buildRadar(snap);
+  for (const slug of ['bad-date', 'future-date']) {
+    const row = radar.rows.find((r) => r.slug === slug);
+    assert.ok(row, `${slug} must still be ranked`);
+    assert.ok(Number.isFinite(row.p_launch) && row.p_launch >= 0.01 && row.p_launch <= 0.95);
+    assert.ok(Number.isFinite(row.implied_value_usd) && row.implied_value_usd >= 1);
+  }
+});
+
+test('zero TVL, empty chains and a null category never produce NaN or a zero value', () => {
+  const zero = protocol({ slug: 'zero-tvl', name: 'Zero TVL', tvl_usd: 0, chains: [], category: null });
+  const snap = parseSnapshot(snapshotOf(fittableField([zero])));
+  const radar = buildRadar(snap);
+  const row = radar.rows.find((r) => r.slug === 'zero-tvl');
+  assert.ok(row, 'a zero-TVL row must still be ranked');
+  assert.ok(Number.isInteger(row.implied_value_usd) && row.implied_value_usd >= 1, 'implied value is floored at 1');
+  assert.ok(row.implied_mcap_usd >= row.implied_value_usd, 'implied mcap never falls below implied value');
+  assert.ok(Number.isFinite(row.p_launch));
+  assert.equal(row.category, 'Unclassified', 'a null category maps to a non-empty string on the board');
+  assert.equal(homeChain(zero), 'Ethereum', 'empty chains fall back to Ethereum');
+  for (const step of row.farm_steps) {
+    assert.ok(!step.includes('undefined'), 'no "undefined" text in farm steps');
+    assert.ok(!step.includes('NaN'), 'no "NaN" text in farm steps');
+    const len = step.trim().length;
+    assert.ok(len >= 20 && len <= 600, `farm step of ${len} chars`);
+  }
+});
+
+test('farm plans branch on chain count and TVL maturity', () => {
+  const single = protocol({ slug: 'single', name: 'Single', chains: ['Ethereum'], tvl_usd: 6_000_000 });
+  const multi = protocol({ slug: 'multi', name: 'Multi', chains: ['Ethereum', 'Base', 'Arbitrum', 'Solana', 'Polygon', 'Avalanche'], tvl_usd: 2_000_000_000 });
+  const snap = parseSnapshot(snapshotOf(fittableField([single, multi])));
+  const radar = buildRadar(snap);
+  const singleRow = radar.rows.find((r) => r.slug === 'single');
+  const multiRow = radar.rows.find((r) => r.slug === 'multi');
+  const singleScale = singleRow.farm_steps.find((s) => s.startsWith('Scale check'));
+  const multiScale = multiRow.farm_steps.find((s) => s.startsWith('Scale check'));
+  assert.ok(singleScale, 'single-chain row carries a scale step');
+  assert.ok(multiScale, 'multi-chain row carries a scale step');
+  assert.match(singleScale, /single-chain farm on Ethereum/);
+  assert.match(singleScale, /early, small pool/);
+  assert.match(multiScale, /runs on 6 chains/);
+  assert.match(multiScale, /mature, heavily diluted pool/);
+  assert.notEqual(singleScale, multiScale, 'the scale steps must differ by chain count and TVL');
+});
+
+// --- B1: the boardIssue watchlist contradiction -----------------------------
+
+test('a tokenized watchlist protocol does not crash the run (synthetic 120-row field)', () => {
+  const field = [];
+  const categories = ['Lending', 'Dexs', 'RWA', 'Yield', 'Derivatives'];
+  for (let i = 0; i < 120; i++) {
+    field.push(
+      protocol({
+        slug: `farm-${i}`,
+        name: `Farm ${i}`,
+        category: categories[i % categories.length],
+        chains: i % 2 === 0 ? ['Ethereum'] : ['Base'],
+        tvl_usd: 6_000_000 + i * 3_000_000,
+        change_7d: (i % 41) - 20,
+        listed_at: i % 3 === 0 ? '2023-01-01' : i % 3 === 1 ? '2024-06-01' : '2025-09-01',
+      }),
+    );
+  }
+  for (let i = 0; i < 15; i++) {
+    field.push(
+      protocol({
+        slug: `peer-${i}`,
+        name: `Peer ${i}`,
+        category: 'Lending',
+        tvl_usd: 50_000_000 * (i + 1),
+        mcap_usd: 20_000_000 * (i + 1),
+        gecko_id: `peer-${i}`,
+        symbol: `P${i}`,
+        listed_at: '2023-01-01',
+      }),
+    );
+  }
+  const launched = protocol({
+    slug: 'watch-launched',
+    name: 'Watch Launched',
+    category: 'Lending',
+    gecko_id: 'watch-launched',
+    symbol: 'WL',
+    mcap_usd: 100_000_000,
+    listed_at: '2024-01-01',
+  });
+  field.push(launched);
+  const watchlist = ['watch-launched', 'farm-0', 'farm-1', 'farm-2'];
+  const snap = parseSnapshot(snapshotOf(field, watchlist));
+  const radar = buildRadar(snap);
+  assert.equal(radar.rows.length, 120, 'all 120 pre-token rows rank; the launched watchlist row does not');
+  assert.equal(radar.tokenizedWatchlist.length, 1);
+  assert.equal(radar.tokenizedWatchlist[0].slug, 'watch-launched');
+  assert.equal(boardIssue(radar.rows, snap), null, 'no watchlist contradiction: the tokenized watchlist row is not required on the board');
+  assert.ok(radar.rows.every((r) => Number.isFinite(r.p_launch) && r.implied_value_usd >= 1));
+});
+
+// --- determinism across the full radar ---------------------------------------
+
+const SNAPSHOT_PATH = resolveSnapshot();
+const NEEDS_SNAPSHOT = { skip: SNAPSHOT_PATH === null ? SKIP_NO_SNAPSHOT : false };
+
+test('two full builds of the same snapshot are byte-identical, buckets included', NEEDS_SNAPSHOT, () => {
+  const snap = parseSnapshot(readFileSync(SNAPSHOT_PATH, 'utf8'));
+  const first = buildRadar(snap);
+  const second = buildRadar(snap);
+  assert.equal(JSON.stringify(first), JSON.stringify(second));
+  assert.equal(JSON.stringify(first.inheritedToken), JSON.stringify(second.inheritedToken));
+  assert.equal(JSON.stringify(first.structuralNonLaunch), JSON.stringify(second.structuralNonLaunch));
+});
+
+// --- sealed-snapshot checks: the cure collapse and the cleaned top 15 -------
+
+const REAL = SNAPSHOT_PATH === null ? null : parseSnapshot(readFileSync(SNAPSHOT_PATH, 'utf8'));
+const IS_SEALED = REAL !== null && REAL.protocols.length === 758;
+const NEEDS_SEALED = { skip: !IS_SEALED ? 'sealed snapshot (758 protocols) required — skipping fitted-term assertions' : false };
+
+test('the cure hazard collapses old mega-TVL holdouts and leaves young protocols up', NEEDS_SEALED, () => {
+  const valuation = gateValuation(
+    REAL.protocols.filter((p) => recordsToken(p) && p.mcap_usd !== null && p.mcap_usd > 0),
+    REAL.as_of,
+  );
+  const odds = gateOdds(REAL.protocols, REAL.as_of);
+  assert.ok(odds.curePlateau < 1, 'the plateau must be below 1 for the cure to bite');
+  const wbtc = REAL.protocols.find((q) => q.slug === 'wbtc');
+  const wbtcScored = scoreProtocol(wbtc, valuation, odds, REAL.as_of);
+  const wbtcPropensity = predictLogistic(odds.fit, designRow(wbtc, odds.groups, odds.ctx));
+  assert.ok(wbtcScored.pLaunch < 0.15, `WBTC hazard ${wbtcScored.pLaunch} must collapse from propensity ${wbtcPropensity}`);
+  assert.ok(wbtcScored.pLaunch < wbtcPropensity);
+  const usdd = REAL.protocols.find((q) => q.slug === 'usdd');
+  const usddScored = scoreProtocol(usdd, valuation, odds, REAL.as_of);
+  assert.ok(usddScored.pLaunch < 0.2, `USDD hazard ${usddScored.pLaunch} must fall below its old 25.3%`);
+  const curvance = REAL.protocols.find((q) => q.slug === 'curvance');
+  const curvanceScored = scoreProtocol(curvance, valuation, odds, REAL.as_of);
+  assert.ok(curvanceScored.pLaunch >= 0.15, `young Curvance must keep a live hazard, got ${curvanceScored.pLaunch}`);
+});
+
+test('the cleaned top 15 holds no wrapper, CEX or peg row', NEEDS_SEALED, () => {
+  const radar = buildRadar(REAL);
+  const top15 = radar.rows.slice(0, 15);
+  for (const row of top15) {
+    assert.ok(!STRUCTURAL_CATEGORIES.has(row.category ?? ''), `#${row.rank} ${row.slug} is a structural ${row.category} row`);
+    assert.ok(!radar.inheritedToken.some((r) => r.slug === row.slug), `#${row.rank} ${row.slug} is an inherited child`);
+  }
+  const watchTop50 = radar.rows.filter((r) => r.watchlist && r.rank <= 50).length;
+  assert.ok(watchTop50 >= 20, `only ${watchTop50} watchlist rows in the top 50`);
+  assert.equal(radar.rows[0].slug, 'usdd', 'USDD is the top row: the single peg exception, a house-watchlist row that must stay ranked');
+  assert.ok(radar.rows[0].p_launch < 0.2, 'USDD tops only at a collapsed hazard');
+});

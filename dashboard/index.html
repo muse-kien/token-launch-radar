@@ -10,8 +10,8 @@
 <header class="page-head">
   <div class="wrap">
     <p class="kicker">Token Launch Radar · v4 · DefiLlama snapshot 14 November 2026</p>
-    <h1>Launch Radar v4: every value term fitted on 758 peers, kept only if it passes two held-out tests — token odds from the peer set, 40/40 watchlist verified</h1>
-    <p class="lede">A radar over the protocols that record no token yet. Implied value is P(launch) × peer-implied circulating market cap — fitted by ridge and logistic regression on the snapshot itself, never hand-tuned, never a name list. “Records no token” is DefiLlama’s record, not proof that none exists. Values are the entry’s own claim, never make.fun’s.</p>
+    <h1>Launch Radar v4: every value term fitted on 758 peers, kept only if it passes two held-out tests — token odds from the peer set under a cure-capped hazard, 40/40 watchlist verified</h1>
+    <p class="lede">A radar over the protocols that record no token yet. Peer-Median Implied EV is P(launch) × conditional median peer market cap — fitted by ridge and logistic regression on the snapshot itself, never hand-tuned, never a name list. “Records no token” is DefiLlama’s record, not proof that none exists. Values are the entry’s own claim, never make.fun’s.</p>
     <div id="stats" class="stats" aria-live="polite"></div>
   </div>
 </header>
@@ -38,7 +38,7 @@
         <thead>
           <tr>
             <th>#</th><th>Protocol</th><th>Category</th><th>TVL</th><th>7d</th>
-            <th>P(launch)</th><th>Implied mcap</th><th>Expected value</th><th>Yield</th><th>Break-even</th>
+            <th>P(launch)</th><th>Implied mcap</th><th>Peer-Median Implied EV</th><th>Yield</th><th>Break-even</th>
           </tr>
         </thead>
         <tbody id="board-body"></tbody>
@@ -61,13 +61,25 @@
     <p class="fine">These protocols already record a token, so they can never rank above a pre-token protocol here. Their market caps are the peer set the valuation model is fitted on.</p>
   </section>
 
+  <section class="tokenized" aria-label="Set aside: inherited and structural rows">
+    <h2>Set aside — not ranked as fresh launches</h2>
+    <p id="excluded-note"></p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Protocol</th><th>Bucket</th><th>Category</th><th>TVL</th><th>Why it is set aside</th></tr></thead>
+        <tbody id="excluded-body"></tbody>
+      </table>
+    </div>
+    <p class="fine">These rows record no token under the strict rule, but the snapshot itself shows why they are not fresh launch candidates: inherited rows share a distinctive brand token with a tokenized row of the same snapshot, and structural rows sit in custodial or peg/wrapper categories. Watchlist rows are never set aside. The full reasons are in the audit panel.</p>
+  </section>
+
   <section class="audit" aria-label="Model audit">
     <h2>How the numbers are fitted — audit panel</h2>
     <div id="audit"></div>
   </section>
 
   <footer class="fine">
-    <p>Source: DefiLlama public API, frozen 14 November 2026 (758 protocols at or above $5M TVL; 40 on the house watchlist). Method: ridge regression on ln(mcap/TVL) over tokenized peers with mcap &gt; 0 for peer-implied circulating market cap (median estimate; the snapshot carries market cap, not FDV, and no FDV/MCap multiplier is invented); L2 logistic regression on has_token over all 758 protocols for token odds, converted to a 12-month conditional launch hazard under an explicit stationarity assumption when the age term survives with a positive slope, else the calibrated peer-set propensity. Every term is kept only if it improves out-of-sample error on both a stratified 5-fold CV and a structural holdout (temporal cohorts + grouped by primary chain); rejected terms are shown, not hidden. All preprocessing is fitted inside each training fold. No protocol name or slug influences any score. Farm plans cost gas on the cheapest chain in the protocol’s own chains field and state a break-even capital; farms past $25,000 break-even are marked Low Capital Efficiency / Skip for Small Size.</p>
+    <p>Source: DefiLlama public API, frozen 14 November 2026 (758 protocols at or above $5M TVL; 40 on the house watchlist). Method: ridge regression on ln(mcap/TVL) over tokenized peers with mcap &gt; 0 for peer-implied circulating market cap (conditional median estimate; the snapshot carries market cap, not FDV, and no FDV/MCap multiplier is invented); L2 logistic regression on has_token over all 758 protocols for token odds, converted to a 12-month conditional launch hazard under a cure/plateau curve (cumulative incidence flattened near the mature-cohort plateau) and an explicit stationarity assumption when the age term survives with a positive slope, else the calibrated peer-set propensity. The ranking metric is Peer-Median Implied EV (P(launch) × conditional median peer mcap); homoscedastic Duan smearing is omitted from levels for outlier robustness and leaves all ranks unchanged. Every term is kept only if it improves out-of-sample error on both a stratified 5-fold CV and a temporal cohort holdout (listed_at cohorts in both directions); rejected terms are shown, not hidden. All preprocessing is fitted inside each training fold. No protocol name or slug influences any score: brand inheritance and the structural bucket are derived from the snapshot's own rows and its category column. A null listed_at is imputed to the snapshot's earliest recorded listing date (the pre-backfill floor for legacy protocols), never to the median age. Farm plans cost gas on the cheapest chain in the protocol’s own chains field and state a break-even capital; farms past $25,000 break-even are marked Low Capital Efficiency / Skip for Small Size.</p>
     <p>Competition: token-radar-01 on make.fun. This dashboard renders with no network.</p>
   </footer>
 </main>

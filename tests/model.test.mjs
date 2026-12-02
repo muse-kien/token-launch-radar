@@ -147,7 +147,7 @@ test('fitLogistic separates two clean classes and stays inside (0, 1)', () => {
 
 // --- fold context and feature hygiene -----------------------------------------
 
-test('buildFoldContext imputes missing age/change at the training median, never from test rows', () => {
+test('buildFoldContext imputes a missing age at the legacy floor (earliest recorded date), never from test rows', () => {
   const train = [
     protocol({ slug: 'a', listed_at: '2024-01-01', change_7d: 10 }),
     protocol({ slug: 'b', listed_at: '2024-06-01', change_7d: -5 }),
@@ -156,9 +156,13 @@ test('buildFoldContext imputes missing age/change at the training median, never 
   const ctx = buildFoldContext(train, AS_OF, (p) => (recordsToken(p) ? 1 : 0), (p) => p.chains);
   // ln(age) median of the two dated rows: ln(1048) and ln(896) -> ~6.88.
   assert.ok(ctx.ageMedian > 6.8 && ctx.ageMedian < 6.9, `ageMedian ${ctx.ageMedian}`);
+  // The legacy floor is the earliest recorded date: 2024-01-01, 1048 days
+  // before as_of — a null listed_at is imputed there, not at the median.
+  assert.equal(ctx.ageFloorDays, 1048);
+  assert.equal(ctx.ageFloorDate, '2024-01-01');
   const missing = protocol({ slug: 'd', listed_at: null, change_7d: null });
   const ageCols = groupColumns(missing, 'age', ctx);
-  assert.equal(ageCols[0], ctx.ageMedian);
+  assert.equal(ageCols[0], Math.log(1048));
   assert.equal(ageCols[2], 1, 'missing-age flag must be set');
   const chgCols = groupColumns(missing, 'chg', ctx);
   assert.equal(chgCols[1], 1, 'missing-change flag must be set');
@@ -330,9 +334,11 @@ test('farmNumbers break-even math: gas divided by the mid yield rate', () => {
 // The sealed snapshot is not vendored in this repo (see snapshot.mjs), so it
 // is loaded only when the resolver finds one; otherwise the vendored demo
 // fixture stands in. Board-shape assertions below run against whichever
-// snapshot resolved — both hold 342 pre-token rows and a 40 watchlist —
-// while the exact fitted-term assertions run only on the sealed snapshot
-// (758 protocols), where the gates' outcome is pinned.
+// snapshot resolved — both hold 342 recordsNoToken rows of which 201 are
+// ranked (18 inherited-token children and 123 structural rows set aside)
+// and a 40 watchlist — while the exact fitted-term assertions run only
+// on the sealed snapshot (758 protocols), where the gates' outcome is
+// pinned.
 
 const SNAPSHOT_PATH = resolveSnapshot();
 const REAL = SNAPSHOT_PATH === null ? null : parseSnapshot(readFileSync(SNAPSHOT_PATH, 'utf8'));
@@ -341,8 +347,15 @@ const NEEDS_SNAPSHOT = { skip: SNAPSHOT_PATH === null ? SKIP_NO_SNAPSHOT : false
 const IS_SEALED = REAL !== null && REAL.protocols.length === 758;
 const NEEDS_SEALED = { skip: !IS_SEALED ? 'sealed snapshot (758 protocols) required — skipping fitted-term assertions' : false };
 
-test('the board holds every pre-token row and all 40 watchlist slugs', NEEDS_SNAPSHOT, () => {
-  assert.equal(BOARD.rows.length, 342);
+test('the board holds every ranked pre-token row and all 40 watchlist slugs', NEEDS_SNAPSHOT, () => {
+  // 342 protocols record no token; 18 inherited-token children and 123
+  // structural custody/peg rows are set aside into audited buckets, so
+  // the ranked board holds 201 rows.
+  assert.equal(BOARD.rows.length, 201);
+  assert.equal(BOARD.inheritedToken.length, 18);
+  assert.equal(BOARD.structuralNonLaunch.length, 123);
+  assert.equal(BOARD.audit.integrity.inheritedExcluded, 18);
+  assert.equal(BOARD.audit.integrity.structuralExcluded, 123);
   assert.equal(BOARD.rows.filter((r) => r.watchlist).length, 40);
   for (const slug of REAL.watchlist) {
     assert.ok(BOARD.rows.some((r) => r.slug === slug), `watchlist slug ${slug} on the board`);
@@ -388,6 +401,13 @@ test('the fitted terms on the sealed snapshot are exactly the gated sets', NEEDS
   assert.ok(BOARD.audit.valuation.test2Rmse < BOARD.audit.valuation.baselineTest2Rmse);
   assert.ok(BOARD.audit.odds.test1LogLoss < BOARD.audit.odds.baselineTest1LogLoss);
   assert.ok(BOARD.audit.odds.test2LogLoss < BOARD.audit.odds.baselineTest2LogLoss);
+  // The cure plateau comes from the mature cohort (129 of 163 protocols
+  // older than 3 years record a token), and the legacy-age floor is the
+  // snapshot's earliest recorded listing date.
+  assert.ok(BOARD.audit.odds.curePlateau > 0.5 && BOARD.audit.odds.curePlateau < 0.95);
+  assert.equal(BOARD.audit.odds.curePlateauN, 163);
+  assert.equal(BOARD.audit.odds.curePlateauTokenized, 129);
+  assert.equal(BOARD.audit.integrity.ageFloorDate, '2021-10-20');
 });
 
 test('the hazard discounts old protocols below their raw propensity', NEEDS_SEALED, () => {

@@ -1,33 +1,58 @@
-// Token Launch Radar — the model, version 4.
+// Token Launch Radar — the model, version 4 (fix-up round, 2026-12-02).
 //
 // The snapshot (DefiLlama, frozen 2026-11-14) records 758 protocols at or
 // above $5M of TVL. Under the strict token rule below, 342 of them record
-// no token and 416 do. This module ranks exactly those 342 by an expected
-// value that is fitted from the snapshot itself, never hand-tuned:
+// no token and 416 do. The board ranks the pre-token governance candidates
+// among those 342 by a Peer-Median Implied EV that is fitted from the
+// snapshot itself, never hand-tuned:
 //
 //   implied_value_usd = max(1, round(P_launch x V_hat))
 //
 //   V_hat   = peer-implied circulating market cap if the protocol launched
 //             (ridge regression on ln(mcap_usd / tvl_usd) over tokenized
-//             peers with mcap_usd > 0; converted back with Duan smearing).
-//             It is a market-cap estimate, NEVER an FDV: the snapshot
-//             carries mcap_usd, not FDV, and no FDV/MCap multiplier is
-//             invented anywhere.
-//   P_launch = 12-month conditional launch hazard derived from an L2
-//             logistic fit of has_token over all 758 protocols, under an
-//             explicitly stated stationarity assumption — or, if the age
-//             term fails its held-out gates, the calibrated peer-set
-//             tokenization propensity itself. Either way the choice is
-//             reported in the audit panel.
+//             peers with mcap_usd > 0; the point estimate is the conditional
+//             median exp(y_hat)). It is a market-cap estimate, NEVER an
+//             FDV: the snapshot carries mcap_usd, not FDV, and no FDV/MCap
+//             multiplier is invented anywhere. Homoscedastic Duan smearing
+//             is omitted from levels for outlier robustness and leaves all
+//             ranks unchanged; the smearing factor is reported as a
+//             diagnostic only.
+//   P_launch = 12-month conditional launch hazard from a cure/plateau
+//             survival curve: the L2 logistic fit of has_token over all
+//             758 protocols, scaled by an empirical mature-cohort plateau
+//             c < 1 (the tokenization rate of protocols older than 3 years),
+//             so cumulative incidence flattens near c and old holdouts
+//             collapse toward the 0.01 floor — under an explicitly stated
+//             stationarity assumption. If the age term fails its held-out
+//             gates, the calibrated peer-set tokenization propensity is
+//             used instead. Either way the choice is reported in the audit
+//             panel.
+//
+// Before scoring, two snapshot-internal sets are set aside into audited
+// buckets, never ranked as fresh TGE candidates and never deleted:
+//   - inherited-token children: a recordsNoToken row whose distinctive
+//     leading brand token (low snapshot document frequency) already
+//     carries a token on another row of the same snapshot inherits
+//     existing-token status; watchlist rows are exempt, so every
+//     pre-token watchlist row stays on the board.
+//   - structural custody/peg rows: non-watchlist rows in custodial or
+//     peg/wrapper categories (CEX, bridge and liquid-staking families,
+//     restaked/anchored/wrapped BTC, stablecoin wrappers) — off-chain
+//     Proof-of-Reserves trackers and currency wrappers, not pre-token
+//     governance protocols. They are listed in the dashboard's audited
+//     bucket, not scored.
 //
 // Every term in both regressions is kept ONLY if it improves out-of-sample
-// error on BOTH held-out tests (stratified K-fold CV, and a structural
-// holdout: temporal cohort splits plus grouped holdout by primary chain).
-// All preprocessing (winsorization caps, medians, Empirical-Bayes priors,
-// standardization) is fitted strictly inside each training fold. A term
-// that fails either test gets weight 0 and is shown as rejected in the
-// audit panel. No protocol name or slug ever enters scoring: there are no
-// named overrides, no category kernel, no hand-set anchors or betas.
+// error on BOTH held-out tests (stratified K-fold CV, and a temporal
+// cohort holdout by listed_at in both directions). All preprocessing
+// (winsorization caps, medians, Empirical-Bayes priors, standardization)
+// is fitted strictly inside each training fold. A term that fails either
+// test gets weight 0 and is shown as rejected in the audit panel. No
+// protocol name or slug ever enters scoring: there are no named overrides,
+// no category kernel, no hand-set anchors or betas, and no hardcoded
+// protocol name list anywhere in the model — brand inheritance and the
+// structural bucket are derived from the snapshot's own rows and its
+// category column at run time.
 
 export interface Protocol {
   slug: string;
@@ -101,6 +126,9 @@ export interface OddsAudit {
   ece: number; // expected calibration error on out-of-fold predictions
   hazardUsed: boolean; // true when the age term survived with a positive slope
   ageSlope: number | null;
+  curePlateau: number; // empirical mature-cohort plateau c (1 = no cure applied)
+  curePlateauN: number; // protocols older than 3 years the plateau was estimated from
+  curePlateauTokenized: number; // of those, how many record a token
   coefficients: { group: string; coefficient: number }[];
   terms: TermAudit[];
 }
@@ -120,6 +148,10 @@ export interface ModelAudit {
     nonFiniteOutputs: number; // must be 0
     deterministicFolds: boolean;
     snapshotSha256: string | null;
+    structuralExcluded: number; // non-watchlist custody/peg rows set aside, not ranked
+    inheritedExcluded: number; // non-watchlist brand children set aside, not ranked
+    curePlateau: number; // mature-cohort plateau c used by the hazard (1 = no cure)
+    ageFloorDate: string | null; // earliest recorded listed_at: the legacy-age floor
   };
 }
 
@@ -170,6 +202,26 @@ export interface TokenizedWatchlistRow {
   reason: string; // which strict-rule condition caught it
 }
 
+/** A recordsNoToken row set aside as the child of a tokenized parent brand. */
+export interface InheritedTokenRow {
+  slug: string;
+  name: string;
+  category: string | null;
+  tvl_usd: number;
+  brandToken: string; // distinctive leading brand token, snapshot-derived
+  parentSlugs: string[]; // tokenized rows in the same snapshot sharing the brand token
+  reason: string;
+}
+
+/** A recordsNoToken row set aside as a custodial/peg structural non-launcher. */
+export interface StructuralRow {
+  slug: string;
+  name: string;
+  category: string | null;
+  tvl_usd: number;
+  reason: string;
+}
+
 export interface Radar {
   as_of: string;
   source: string;
@@ -178,6 +230,8 @@ export interface Radar {
   rows: RadarRow[];
   live: LiveRow[];
   tokenizedWatchlist: TokenizedWatchlistRow[];
+  inheritedToken: InheritedTokenRow[];
+  structuralNonLaunch: StructuralRow[];
   audit: ModelAudit;
 }
 
@@ -273,13 +327,238 @@ export function tokenEvidence(p: Protocol): string {
   return parts.join(', ');
 }
 
-/** Whole days from listed_at to as_of (UTC), or null when no date is recorded. */
+/** Whole days from listed_at to as_of (UTC), or null when no date is recorded.
+ * A malformed date string also yields null (Date.parse is NaN, never a
+ * throw); a future date yields 0, never a negative age. */
 export function ageDays(asOf: string, listedAt: string | null): number | null {
-  if (listedAt === null) return null;
+  if (listedAt === null || typeof listedAt !== 'string') return null;
   const start = Date.parse(`${listedAt}T00:00:00Z`);
   const end = Date.parse(`${asOf}T00:00:00Z`);
   if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
   return Math.max(0, Math.round((end - start) / DAY_MS));
+}
+
+/**
+ * The legacy-age floor: the greatest age in whole days among rows with a
+ * recorded listed_at — i.e. the age implied by the snapshot's earliest
+ * recorded listing date. In DefiLlama, listed_at = null marks a legacy
+ * protocol listed before listing dates were recorded, so a null date is
+ * imputed to this floor (never to the median age, which would treat a
+ * 6-year-old wrapper like a young startup). Null when no row carries a date.
+ */
+export function earliestListedAgeDays(protocols: Protocol[], asOf: string): number | null {
+  let floor: number | null = null;
+  for (const p of protocols) {
+    const d = ageDays(asOf, p.listed_at);
+    if (d !== null && (floor === null || d > floor)) floor = d;
+  }
+  return floor;
+}
+
+/** The earliest recorded listed_at date in the rows, or null when none is recorded. */
+export function earliestListedDate(protocols: Protocol[]): string | null {
+  let earliest: string | null = null;
+  for (const p of protocols) {
+    if (typeof p.listed_at !== 'string') continue;
+    if (Number.isFinite(Date.parse(`${p.listed_at}T00:00:00Z`)) && (earliest === null || p.listed_at < earliest)) {
+      earliest = p.listed_at;
+    }
+  }
+  return earliest;
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot-internal set-asides: brand inheritance and structural custody.
+// Both are derived from the snapshot's own rows at run time — no hardcoded
+// protocol name list, no external data. A protocol name/slug never enters
+// scoring; these rules only decide which recordsNoToken rows are ranked
+// as fresh TGE candidates at all.
+// ---------------------------------------------------------------------------
+
+/** Lowercase alphanumeric tokens of a slug or name. */
+export function splitTokens(text: string | null | undefined): string[] {
+  if (typeof text !== 'string') return [];
+  return text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/**
+ * The distinctive leading brand token of a protocol: the first token of
+ * its slug, falling back to the first token of its name. For "binance-
+ * staked-eth" that is "binance"; for a single-token slug it is the slug
+ * itself (the brand root, never a child wrapper).
+ */
+export function leadingBrandToken(p: Protocol): string | null {
+  const slugTokens = splitTokens(p.slug);
+  if (slugTokens.length > 0) return slugTokens[0];
+  const nameTokens = splitTokens(p.name);
+  return nameTokens.length > 0 ? nameTokens[0] : null;
+}
+
+/**
+ * Document frequency of every token across the snapshot: in how many
+ * protocols' slug/name token sets the token appears. Generic descriptors
+ * (wrapped, liquid, staked, bridge, ...) appear in many protocols and
+ * are filtered out by the low-frequency bar below; a brand token such as
+ * a project's own name appears in only its own family of rows.
+ */
+export function tokenDocumentFrequency(protocols: Protocol[]): Map<string, number> {
+  const df = new Map<string, number>();
+  for (const p of protocols) {
+    const tokens = new Set([...splitTokens(p.slug), ...splitTokens(p.name)]);
+    for (const token of tokens) df.set(token, (df.get(token) ?? 0) + 1);
+  }
+  return df;
+}
+
+/** A brand token counts as distinctive when at most 10 protocols carry it. */
+export const DISTINCTIVE_BRAND_DF_MAX = 10;
+
+/**
+ * Sibling/parent brand token inheritance, inside the snapshot: a
+ * recordsNoToken row whose leading brand token is distinctive (document
+ * frequency <= 10) and is also the leading token of one or more
+ * tokenized rows in the same snapshot inherits existing-token status —
+ * it is a child wrapper of a brand whose token already trades, not a
+ * fresh TGE candidate. Watchlist rows are exempt: every pre-token
+ * watchlist row stays on the board. A single-token row is the brand
+ * root itself, never a child, and is never inherited.
+ */
+export function inheritedTokenRows(snapshot: Snapshot): InheritedTokenRow[] {
+  const watch = new Set(snapshot.watchlist);
+  const df = tokenDocumentFrequency(snapshot.protocols);
+  const parentsByBrand = new Map<string, Protocol[]>();
+  for (const p of snapshot.protocols) {
+    if (!recordsToken(p)) continue;
+    const brand = leadingBrandToken(p);
+    if (brand === null) continue;
+    const slot = parentsByBrand.get(brand) ?? [];
+    slot.push(p);
+    parentsByBrand.set(brand, slot);
+  }
+  const out: InheritedTokenRow[] = [];
+  for (const p of snapshot.protocols) {
+    if (!recordsNoToken(p)) continue;
+    if (watch.has(p.slug)) continue;
+    const brand = leadingBrandToken(p);
+    if (brand === null) continue;
+    if (splitTokens(p.slug).length < 2 && splitTokens(p.name).length < 2) continue;
+    if ((df.get(brand) ?? 0) > DISTINCTIVE_BRAND_DF_MAX) continue;
+    const parents = (parentsByBrand.get(brand) ?? []).filter((q) => q.slug !== p.slug);
+    if (parents.length === 0) continue;
+    const parentSlugs = [...new Set(parents.map((q) => q.slug))].sort();
+    out.push({
+      slug: p.slug,
+      name: p.name,
+      category: p.category,
+      tvl_usd: p.tvl_usd,
+      brandToken: brand,
+      parentSlugs,
+      reason: `shares the distinctive brand token "${brand}" with tokenized ${parentSlugs.join(', ')} in the same snapshot, so it inherits existing-token status`,
+    });
+  }
+  out.sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  return out;
+}
+
+/**
+ * Structural custody/peg categories, from the snapshot's category column
+ * only: CEX rows are off-chain Proof-of-Reserves trackers, bridge and
+ * liquid-staking families are wrapped/staked products of assets whose
+ * token already trades, and restaked/anchored/wrapped-BTC plus stablecoin
+ * wrappers are currency/custody wrappers — not pre-token governance
+ * protocols. This is the category set the house's own watchlist rule
+ * already excludes (Bridge, Canonical Bridge, Liquid Staking, Liquid
+ * Restaking, Restaked BTC, CEX) plus the peg/wrapper families (Cross
+ * Chain Bridge, Anchor BTC, Decentralized BTC, Stablecoin Wrapper).
+ */
+export const STRUCTURAL_CATEGORIES: ReadonlySet<string> = new Set([
+  'CEX',
+  'Bridge',
+  'Canonical Bridge',
+  'Cross Chain Bridge',
+  'Liquid Staking',
+  'Liquid Restaking',
+  'Restaked BTC',
+  'Anchor BTC',
+  'Decentralized BTC',
+  'Stablecoin Wrapper',
+]);
+
+/** True when the row's category marks it a structural custody/peg non-launcher. */
+export function isStructuralNonLauncher(p: Protocol): boolean {
+  return p.category !== null && STRUCTURAL_CATEGORIES.has(p.category);
+}
+
+/**
+ * Non-watchlist recordsNoToken rows in structural categories, set aside
+ * into the audited structural bucket instead of being ranked. Watchlist
+ * rows are exempt and stay on the board. Rows already inherited (passed
+ * in as a slug set) are not double-counted here.
+ */
+export function structuralBucketRows(snapshot: Snapshot, inheritedSlugs: Set<string> = new Set()): StructuralRow[] {
+  const watch = new Set(snapshot.watchlist);
+  const out: StructuralRow[] = [];
+  for (const p of snapshot.protocols) {
+    if (!recordsNoToken(p)) continue;
+    if (watch.has(p.slug)) continue;
+    if (inheritedSlugs.has(p.slug)) continue;
+    if (!isStructuralNonLauncher(p)) continue;
+    out.push({
+      slug: p.slug,
+      name: p.name,
+      category: p.category,
+      tvl_usd: p.tvl_usd,
+      reason: `category ${p.category} is a custodial/peg structural category (off-chain Proof-of-Reserves tracker or wrapped/pegged-asset wrapper), not a pre-token governance protocol`,
+    });
+  }
+  out.sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Cure/plateau hazard. A plain logistic CDF forces cumulative token
+// incidence toward 100% at infinite age, which overstates the 1-year
+// forward hazard for multi-year holdouts. The cure form flattens
+// cumulative incidence near an empirical plateau c < 1 estimated from
+// the snapshot's own mature cohort (protocols older than 3 years):
+//   F_cure(t) = c * F(t)
+//   P(launch in 365d | tokenless at t) = (F_cure(t+365) - F_cure(t)) / (1 - F_cure(t))
+// As t grows, F_cure(t) -> c and the numerator -> 0, so old holdouts
+// collapse toward the 0.01 floor while young protocols are barely moved.
+// ---------------------------------------------------------------------------
+
+/** Protocols older than 3 years define the mature cohort for the plateau. */
+export const MATURE_COHORT_DAYS = 1095;
+
+/** Estimate the cure plateau from the snapshot's mature cohort. */
+export function curePlateauEstimate(
+  rows: Protocol[],
+  asOf: string,
+): { plateau: number; nOld: number; tokenizedOld: number } {
+  const old = rows.filter((p) => {
+    const d = ageDays(asOf, p.listed_at);
+    return d !== null && d > MATURE_COHORT_DAYS;
+  });
+  if (old.length < 10) return { plateau: 1, nOld: old.length, tokenizedOld: 0 };
+  const tokenizedOld = old.filter(recordsToken).length;
+  const rate = tokenizedOld / old.length;
+  return { plateau: clamp(rate, 0.5, 0.95), nOld: old.length, tokenizedOld };
+}
+
+/**
+ * The 12-month conditional hazard under the cure/plateau curve. The
+ * denominator is floored away from zero and the result is checked for
+ * finiteness: when the logistic curve saturates (fT = fT365 = 1.0) the
+ * ratio is 0/0, and this returns 0 instead of NaN (the caller clamps
+ * to the 0.01 floor).
+ */
+export function conditionalHazard(fT: number, fT365: number, plateau = 1): number {
+  const c = Number.isFinite(plateau) ? clamp(plateau, 0.01, 1) : 1;
+  const fC = c * (Number.isFinite(fT) ? fT : 0);
+  const fC365 = c * (Number.isFinite(fT365) ? fT365 : 0);
+  const denom = Math.max(1 - fC, 1e-6);
+  const hazard = (fC365 - fC) / denom;
+  return Number.isFinite(hazard) ? hazard : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -466,6 +745,8 @@ export interface FoldContext {
   chgMedian: number;
   ageMedian: number; // median ln(age_days) over training rows with a date
   ageCenter: number; // mean ln(age_days), for the quadratic term
+  ageFloorDays: number; // days from the earliest recorded listed_at to as_of (legacy-age floor)
+  ageFloorDate: string | null; // the earliest recorded listed_at in the training rows
   catPrior: Map<string, number>;
   catGlobal: number;
   chainPrior: Map<string, number>;
@@ -483,10 +764,16 @@ function quantile(sorted: number[], q: number): number {
 
 const medianOf = (values: number[]): number => quantile([...values].sort((a, b) => a - b), 0.5);
 
-/** Signed-log 7-day change: sign(c) * ln(1 + |c|), c in per-cent units. */
-export function signedLogChange(change7d: number | null): number | null {
-  if (change7d === null) return null;
-  return Math.sign(change7d) * Math.log1p(Math.abs(change7d) / 100);
+/**
+ * Signed-log 7-day change: sign(c) * ln(1 + |c|), c in per-cent units.
+ * Missing (null/undefined/non-finite) input stays missing; a drop at or
+ * past -100% is bounded at -99.9% before the transform so no -Infinity
+ * can ever be produced, and absurd upside is bounded at +1,000,000%.
+ */
+export function signedLogChange(change7d: number | null | undefined): number | null {
+  if (change7d === null || change7d === undefined || !Number.isFinite(change7d)) return null;
+  const bounded = clamp(change7d, -99.9, 1_000_000);
+  return Math.sign(bounded) * Math.log1p(Math.abs(bounded) / 100);
 }
 
 /**
@@ -539,6 +826,13 @@ export function buildFoldContext(
     .map((d) => Math.log(Math.max(1, d)));
   const ageMedian = lnAges.length === 0 ? Math.log(365) : medianOf(lnAges);
   const ageCenter = lnAges.length === 0 ? Math.log(365) : lnAges.reduce((a, b) => a + b, 0) / lnAges.length;
+  // Legacy-age floor for this fold: a null listed_at marks a protocol
+  // listed before listing dates were recorded, so it is imputed to the
+  // fold's earliest recorded listing date (the greatest age in the
+  // fold), never to the median age.
+  const floorDays = earliestListedAgeDays(train, asOf);
+  const ageFloorDays = floorDays === null ? 365 : Math.max(1, floorDays);
+  const ageFloorDate = earliestListedDate(train);
   const cat = ebMeans(train.map((p) => p.category), targets);
   // Chain prior: one EB mean per chain, from rows that carry it; a row's
   // chain feature is the average of its chains' priors (global if none).
@@ -558,6 +852,8 @@ export function buildFoldContext(
     chgMedian,
     ageMedian,
     ageCenter,
+    ageFloorDays,
+    ageFloorDate,
     catPrior: cat.prior,
     catGlobal: cat.global,
     chainPrior: chain.prior,
@@ -568,8 +864,13 @@ export function buildFoldContext(
 /** The raw (unstandardized) columns of one feature group for one protocol. */
 export function groupColumns(p: Protocol, group: FeatureGroup, ctx: FoldContext): number[] {
   switch (group) {
-    case 'ln_tvl':
-      return [Math.log(Math.max(1, p.tvl_usd))];
+    case 'ln_tvl': {
+      // A zero or non-finite TVL must never reach log unguarded: log(0)
+      // is -Infinity, and 0 * -Infinity is NaN even when the term's
+      // fitted weight is zero.
+      const tvl = Number.isFinite(p.tvl_usd) && p.tvl_usd > 0 ? p.tvl_usd : 1;
+      return [Math.log(tvl)];
+    }
     case 'chg': {
       const raw = signedLogChange(p.change_7d);
       if (raw === null) return [ctx.chgMedian, 1];
@@ -577,11 +878,19 @@ export function groupColumns(p: Protocol, group: FeatureGroup, ctx: FoldContext)
     }
     case 'age': {
       const days = ageDays(ctx.asOf, p.listed_at);
-      if (days === null) return [ctx.ageMedian, 0, 1];
+      if (days === null) {
+        // Legacy protocol (no listing date recorded): impute to the
+        // fold's earliest recorded listing date, with the missing-age
+        // flag set so the model can see the imputation.
+        const lnFloor = Math.log(Math.max(1, ctx.ageFloorDays));
+        return [lnFloor, (lnFloor - ctx.ageCenter) ** 2, 1];
+      }
       const lnAge = Math.log(Math.max(1, days));
       return [lnAge, (lnAge - ctx.ageCenter) ** 2, 0];
     }
     case 'cat_eb':
+      // A null or unseen category maps to the global base-rate prior,
+      // never to an empty string or an undefined lookup.
       return [p.category === null ? ctx.catGlobal : (ctx.catPrior.get(p.category) ?? ctx.catGlobal)];
     case 'chain': {
       const keys = p.chains.length === 0 ? [] : p.chains;
@@ -604,9 +913,13 @@ export function designRow(p: Protocol, groups: FeatureGroup[], ctx: FoldContext)
 }
 
 // ---------------------------------------------------------------------------
-// Held-out tests. Test 1: stratified 5-fold CV. Test 2 (structural): the
-// mean of a temporal cohort split in both directions and a grouped 5-fold
-// by primary chain. Every split is deterministic (fixed seed / slug hash).
+// Held-out tests. Test 1: stratified 5-fold CV. Test 2: temporal cohort
+// splits by listed_at in both directions (fit the older cohort, test the
+// newer, and the reverse). Test 2 is deliberately NOT a grouped holdout
+// by category or chain: a grouped holdout mechanically kills category and
+// chain features, because held-out categories have no training examples
+// and revert to the global prior, so no category term could ever pass it.
+// Every split is deterministic (fixed seed / slug hash).
 // ---------------------------------------------------------------------------
 
 export interface Split {
@@ -630,7 +943,10 @@ export function temporalSplits<T>(rows: T[], dateOf: (row: T) => number | null):
   ];
 }
 
-/** Grouped 5-fold split by primary chain (chains[0], or '(none)'). */
+/** Grouped 5-fold split by a key (primary chain, or '(none)').
+ * Retained for diagnostics only: it is NOT a gating test, because a
+ * grouped holdout mechanically kills the grouped feature (held-out
+ * groups revert to the global prior). */
 export function groupedFolds<T>(rows: T[], groupOf: (row: T) => string, folds = 5): Split[] {
   const groups = [...new Set(rows.map(groupOf))];
   const buckets: number[][] = Array.from({ length: folds }, () => []);
@@ -712,10 +1028,11 @@ export function valuationCv(
     .map((s) => fitPredict(s.train, s.test))
     .filter((r) => r.actual.length > 0);
   const test1 = t1.length === 0 ? Number.NaN : rmse(t1.flatMap((r) => r.actual), t1.flatMap((r) => r.predicted));
-  // Test 2: temporal both ways + grouped by primary chain.
+  // Test 2: temporal cohort splits in both directions only (see the
+  // section header: no grouped holdout — it would mechanically kill
+  // category and chain features).
   const t2parts: { actual: number[]; predicted: number[] }[] = [];
   for (const split of temporalSplits(rows, dateOf)) t2parts.push(fitPredict(split.train, split.test));
-  for (const split of groupedFolds(rows, (p) => p.chains[0] ?? '(none)')) t2parts.push(fitPredict(split.train, split.test));
   const t2 = t2parts.filter((r) => r.actual.length > 0);
   const test2 = t2.length === 0 ? Number.NaN : rmse(t2.flatMap((r) => r.actual), t2.flatMap((r) => r.predicted));
   return { test1, test2 };
@@ -761,9 +1078,11 @@ export function oddsCv(
     test,
   }));
   const t1 = splits1.map((s) => fitPredict(s.train, s.test)).filter((r) => r.actual.length > 0);
+  // Test 2: temporal cohort splits in both directions only (see the
+  // section header: no grouped holdout — it would mechanically kill
+  // category and chain features).
   const test2parts: { actual: number[]; predicted: number[] }[] = [];
   for (const split of temporalSplits(rows, dateOf)) test2parts.push(fitPredict(split.train, split.test));
-  for (const split of groupedFolds(rows, (p) => p.chains[0] ?? '(none)')) test2parts.push(fitPredict(split.train, split.test));
   const t2 = test2parts.filter((r) => r.actual.length > 0);
   const flat = (parts: { actual: number[]; predicted: number[] }[]) => ({
     actual: parts.flatMap((r) => r.actual),
@@ -982,6 +1301,9 @@ export interface OddsModel {
   fit: LogisticFit;
   hazardUsed: boolean;
   ageSlope: number | null;
+  curePlateau: number;
+  curePlateauN: number;
+  curePlateauTokenized: number;
   audit: OddsAudit;
 }
 
@@ -989,6 +1311,9 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
   const n = rows.length;
   const y = rows.map((p) => (recordsToken(p) ? 1 : 0));
   const baseRate = n === 0 ? 0.5 : y.reduce((a, b) => a + b, 0) / n;
+  // The cure plateau is a snapshot-level estimate from the mature
+  // cohort, not a fitted term: it does not go through term gating.
+  const plateau = curePlateauEstimate(rows, asOf);
   const emptyAudit = (reason: string): OddsAudit => ({
     nTrain: n,
     baseRate,
@@ -1003,6 +1328,9 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
     ece: Number.NaN,
     hazardUsed: false,
     ageSlope: null,
+    curePlateau: plateau.plateau,
+    curePlateauN: plateau.nOld,
+    curePlateauTokenized: plateau.tokenizedOld,
     coefficients: [],
     terms: FEATURE_GROUPS.map((g) => ({
       group: g,
@@ -1025,6 +1353,9 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
       fit,
       hazardUsed: false,
       ageSlope: null,
+      curePlateau: plateau.plateau,
+      curePlateauN: plateau.nOld,
+      curePlateauTokenized: plateau.tokenizedOld,
       audit: emptyAudit('rejected: fewer than 20 protocols or a single class to fit on'),
     };
   }
@@ -1172,6 +1503,9 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
     fit,
     hazardUsed,
     ageSlope,
+    curePlateau: plateau.plateau,
+    curePlateauN: plateau.nOld,
+    curePlateauTokenized: plateau.tokenizedOld,
     audit: {
       nTrain: n,
       baseRate,
@@ -1186,6 +1520,9 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
       ece,
       hazardUsed,
       ageSlope,
+      curePlateau: plateau.plateau,
+      curePlateauN: plateau.nOld,
+      curePlateauTokenized: plateau.tokenizedOld,
       coefficients,
       terms: termAudits,
     },
@@ -1232,9 +1569,10 @@ export function termContributions(
 }
 
 /**
- * Score one pre-token protocol. V_hat comes from the valuation ridge;
- * P(launch) is the 12-month conditional hazard when the age term survived
- * with a positive slope, else the calibrated peer-set propensity.
+ * Score one pre-token protocol. V_hat comes from the valuation ridge
+ * (conditional median peer mcap); P(launch) is the 12-month conditional
+ * hazard under the cure/plateau curve when the age term survived with a
+ * positive slope, else the calibrated peer-set propensity.
  */
 export function scoreProtocol(
   p: Protocol,
@@ -1245,32 +1583,43 @@ export function scoreProtocol(
   const yHat = predictRidge(valuation.fit, designRow(p, valuation.groups, valuation.ctx));
   // Median estimator: V_hat = tvl * exp(y_hat). The Duan smearing factor
   // is reported in the audit as a diagnostic only (see gateValuation).
-  const vHat = Math.max(1, p.tvl_usd * Math.exp(yHat));
-  const vLo = Math.max(1, p.tvl_usd * Math.exp(yHat + valuation.pi80Lo));
-  const vHi = Math.max(1, p.tvl_usd * Math.exp(yHat + valuation.pi80Hi));
+  // A zero/non-finite TVL can never produce a zero or NaN valuation.
+  const tvl = Number.isFinite(p.tvl_usd) && p.tvl_usd > 0 ? p.tvl_usd : 1;
+  const vHat = Math.max(1, tvl * Math.exp(yHat));
+  const vLo = Math.max(1, tvl * Math.exp(yHat + valuation.pi80Lo));
+  const vHi = Math.max(1, tvl * Math.exp(yHat + valuation.pi80Hi));
   let pLaunch: number;
   if (odds.hazardUsed) {
     const days = ageDays(asOf, p.listed_at);
-    const ageForHazard = days === null ? Math.exp(odds.ctx.ageMedian) : Math.max(1, days);
+    // A null listing date is a legacy protocol: use the fold's earliest
+    // recorded listing date (the legacy-age floor), never the median age.
+    const ageForHazard = days === null ? Math.max(1, odds.ctx.ageFloorDays) : Math.max(1, days);
     // F(t | X) and F(t+365 | X): the same logistic curve, evaluated at two
     // ages with every other feature held at this protocol's values.
     const rowAt = (ageDaysValue: number): number[] => {
+      // A malformed or non-positive age must never reach the Date
+      // constructor (new Date(NaN) throws a RangeError on toISOString).
+      const safeAge = Number.isFinite(ageDaysValue) && ageDaysValue > 0 ? ageDaysValue : 1;
       const standin: Protocol = { ...p, listed_at: p.listed_at };
       // Rebuild the age columns by hand so the quadratic recenters on the
       // same fold context: temporarily featurize a protocol whose listed
-      // date implies exactly ageDaysValue days.
+      // date implies exactly safeAge days.
       const asOfMs = Date.parse(`${asOf}T00:00:00Z`);
-      const listedMs = asOfMs - ageDaysValue * DAY_MS;
+      const listedMs = asOfMs - safeAge * DAY_MS;
       standin.listed_at = new Date(listedMs).toISOString().slice(0, 10);
       return designRow(standin, odds.groups, odds.ctx);
     };
     const fT = predictLogistic(odds.fit, rowAt(ageForHazard));
     const fT365 = predictLogistic(odds.fit, rowAt(ageForHazard + 365));
-    const denom = 1 - fT;
-    pLaunch = denom <= 1e-9 ? 0.95 : (fT365 - fT) / denom;
+    // Cure/plateau hazard: cumulative incidence flattens near the
+    // mature-cohort plateau, so old holdouts collapse toward the floor.
+    pLaunch = conditionalHazard(fT, fT365, odds.curePlateau);
   } else {
     pLaunch = predictLogistic(odds.fit, designRow(p, odds.groups, odds.ctx));
   }
+  // clamp() preserves NaN, so check finiteness explicitly first: a
+  // non-finite hazard falls to the 0.01 floor, never to a NaN row.
+  if (!Number.isFinite(pLaunch)) pLaunch = 0.01;
   pLaunch = clamp(pLaunch, 0.01, 0.95);
   const valuationTerms = termContributions(p, valuation.groups, valuation.ctx, valuation.fit);
   const oddsTerms = termContributions(p, odds.groups, odds.ctx, odds.fit);
@@ -1382,6 +1731,8 @@ interface FarmCtx {
   setupMin: string;
   maintMin: string;
   verdict: string;
+  scaleChain: string;
+  scaleTvl: string;
 }
 
 const fill = (template: string, c: FarmCtx): string =>
@@ -1403,7 +1754,9 @@ const fill = (template: string, c: FarmCtx): string =>
     .replaceAll('{axis}', c.axis)
     .replaceAll('{setupMin}', c.setupMin)
     .replaceAll('{maintMin}', c.maintMin)
-    .replaceAll('{verdict}', c.verdict);
+    .replaceAll('{verdict}', c.verdict)
+    .replaceAll('{scaleChain}', c.scaleChain)
+    .replaceAll('{scaleTvl}', c.scaleTvl);
 
 type Archetype =
   | 'perp' | 'clmm' | 'lending' | 'cdp' | 'vault' | 'curator'
@@ -1471,9 +1824,13 @@ interface Playbook {
 }
 
 const STRIP =
-  'Start from the numbers: {name} scores P(launch) {p}, a peer-implied market cap near {vhat} (80% interval {vlo}-{vhi}), expected value {ev}. ' +
+  'Start from the numbers: {name} scores P(launch) {p}, a peer-implied market cap near {vhat} (80% interval {vlo}-{vhi}), Peer-Median Implied EV {ev}. ' +
   'Farm it on {chain} ({gas}); a year of activity costs about {annualGas} in gas. Break-even capital is about {breakEven}, so size inside the {capital} band. ' +
   'Setup takes about {setupMin} minutes, then {maintMin} minutes a week. Verdict: {verdict}.';
+
+/** Scale step: branches on chain count and TVL maturity, not boilerplate. */
+const SCALE_STEP =
+  'Scale check — {name} {scaleChain}. TVL maturity: {scaleTvl}. Both facts change the sizing, not the moves: the steps above stay the same, the capital band ({capital}) is what moves.';
 
 const ANTI_SYBIL =
   'Keep one wallet, aged at least 90 days, funded with a non-round amount straight from an exchange or your main wallet — never from another farm wallet — ' +
@@ -1647,6 +2004,23 @@ export function farmPlan(p: Protocol, s: ScoredProtocol): string[] {
   const verdict = nums.lowEfficiency
     ? `Low Capital Efficiency / Skip for Small Size — break-even capital is about ${usd(nums.breakEven)}, so a small farm expects less than its gas costs`
     : `worth farming at small size — break-even capital is about ${usd(nums.breakEven)}`;
+  // Scale branches: chain count and TVL maturity change the sizing, so
+  // the scale step says something different for a 1-chain early pool
+  // than for a 40-chain mega-TVL one.
+  const scaleChain =
+    p.chains.length === 0
+      ? `runs on no recorded chain, so treat it as a single-chain farm on ${nums.chain} until its docs name a cheaper route`
+      : p.chains.length === 1
+        ? `is a single-chain farm on ${nums.chain}, so every interaction pays ${gasLabel(nums.chain)} and there is no cheaper route to rotate to`
+        : p.chains.length <= 4
+          ? `runs on ${p.chains.length} chains — farm on the cheapest, ${nums.chain} (${gasLabel(nums.chain)}), and keep the position there rather than splitting it across chains`
+          : `runs on ${p.chains.length} chains — farm on the cheapest, ${nums.chain} (${gasLabel(nums.chain)}), and add a second chain only if that chain's own program rewards it`;
+  const scaleTvl =
+    p.tvl_usd >= 1_000_000_000
+      ? `at ${usd(p.tvl_usd)} of TVL this is a mature, heavily diluted pool: size for the ${Math.round(nums.yieldLoBps)}-${Math.round(nums.yieldHiBps)} bps-a-year yield range, not for the headline TVL`
+      : p.tvl_usd >= 100_000_000
+        ? `at ${usd(p.tvl_usd)} of TVL this is a scaling pool: early enough that the yield range still clears gas, late enough to check fee growth monthly`
+        : `at ${usd(p.tvl_usd)} of TVL this is an early, small pool: the yield range is attractive, but one whale exit can halve the TVL, so cap the position at the low end of the ${nums.capitalBand} band`;
   const ctx: FarmCtx = {
     name: p.name,
     chain: nums.chain,
@@ -1666,10 +2040,13 @@ export function farmPlan(p: Protocol, s: ScoredProtocol): string[] {
     setupMin: String(book.setupMin),
     maintMin: String(book.maintMin),
     verdict,
+    scaleChain,
+    scaleTvl,
   };
   return [
     fill(STRIP, ctx),
     ...book.core.map((t) => fill(t, ctx)),
+    fill(SCALE_STEP, ctx),
     fill(ANTI_SYBIL, ctx),
     fill(book.traps, ctx),
     fill(book.cadence + EXIT_TAIL, ctx),
@@ -1677,12 +2054,13 @@ export function farmPlan(p: Protocol, s: ScoredProtocol): string[] {
 }
 
 // ---------------------------------------------------------------------------
-// The board. Rows are sorted by UNROUNDED expected value descending, with
-// ties broken by TVL descending and then slug ascending by byte compare
-// (plain < on strings — no localeCompare, no Intl, anywhere in an output
-// path, so the order is identical on every machine). The implied values
-// are then rounded and clamped non-increasing, exactly as the gate
-// requires: rounding must never let a lower rank outrank a higher one.
+// The board. Rows are sorted by UNROUNDED Peer-Median Implied EV
+// descending, with ties broken by TVL descending and then slug ascending
+// by byte compare (plain < on strings — no localeCompare, no Intl,
+// anywhere in an output path, so the order is identical on every
+// machine). The implied values are then rounded and clamped
+// non-increasing, exactly as the gate requires: rounding must never let
+// a lower rank outrank a higher one.
 // ---------------------------------------------------------------------------
 
 /** Plain-language reasons for a row's place, from the v4 decomposition. */
@@ -1695,6 +2073,8 @@ export function whyRanked(
   valuationTrainN: number,
   hazardUsed: boolean,
   nums: FarmNumbers,
+  asOf: string,
+  ageFloorDate: string | null,
 ): string[] {
   const why: string[] = [];
   const valTerms = s.valuationTerms.map((t) => `${t.label} ${t.contribution >= 0 ? '+' : ''}${t.contribution.toFixed(2)}`).join(', ');
@@ -1705,11 +2085,12 @@ export function whyRanked(
       `Term contributions in log points: ${valTerms === '' ? 'intercept only' : valTerms}. This is a market-cap estimate, not an FDV — the snapshot carries no FDV.`,
   );
   const oddsMethod = hazardUsed
-    ? 'the 12-month conditional launch hazard derived from that curve under the stated stationarity assumption (cross-sectional cohorts are assumed to follow the same age-tokenization curve)'
+    ? 'the 12-month conditional launch hazard under the cure/plateau curve (cumulative incidence flattened near the mature-cohort plateau, so old holdouts score near the floor) and the stated stationarity assumption (cross-sectional cohorts are assumed to follow the same age-tokenization curve)'
     : 'the calibrated peer-set tokenization propensity itself, because the age term did not survive the held-out gates with a positive slope';
   why.push(
     `A launch is not certain: P(launch) = ${pct1(s.pLaunch)} comes from an L2 logistic fit of has_token over all ${totalCount} protocols, using ${oddsMethod}. ` +
-      `Term contributions in log-odds points: ${oddsTerms === '' ? 'intercept only' : oddsTerms}. Expected value is the product: ${pct1(s.pLaunch)} of ${usd(s.vHat)} is ${usd(s.ev)}.`,
+      `Term contributions in log-odds points: ${oddsTerms === '' ? 'intercept only' : oddsTerms}. Peer-Median Implied EV is the product: ${pct1(s.pLaunch)} of ${usd(s.vHat)} is ${usd(s.ev)}. ` +
+      `Homoscedastic Duan smearing is omitted from levels for outlier robustness and leaves all ranks unchanged.`,
   );
   if (p.change_7d === null) {
     why.push('DefiLlama reports no 7-day TVL change, so momentum is imputed at the training median rather than guessed.');
@@ -1719,14 +2100,14 @@ export function whyRanked(
       `TVL ${dir} ${Math.abs(p.change_7d).toFixed(1)}% in the seven days to the snapshot; the signed-log momentum term winsorizes that move inside the training fold's 1st-99th percentiles, so a one-week spike is damped, never extrapolated.`,
     );
   }
-  const days = ageDays('2026-11-14', p.listed_at);
+  const days = ageDays(asOf, p.listed_at);
   if (days !== null) {
     why.push(
-      `DefiLlama has tracked it since ${p.listed_at} — ${days} days with no token recorded. The fitted age term (when it survived the held-out gates) prices that seasoning from the peer set; a missing date would have been imputed at the training median and flagged.`,
+      `DefiLlama has tracked it since ${p.listed_at} — ${days} days with no token recorded. The fitted age term (when it survived the held-out gates) prices that seasoning from the peer set; a missing date would have been imputed to the snapshot's earliest recorded listing date and flagged.`,
     );
   } else {
     why.push(
-      'No listing date is recorded, so the model imputes age at the training median and flags the row as age-missing instead of inventing a history.',
+      `No listing date is recorded, so the model imputes age to the snapshot's earliest recorded listing date${ageFloorDate === null ? '' : ` (${ageFloorDate})`} — the pre-backfill floor for legacy protocols listed before listing dates were recorded — and flags the row as age-missing instead of inventing a history.`,
     );
   }
   if (p.chains.length > 0) {
@@ -1739,7 +2120,7 @@ export function whyRanked(
   why.push(
     `For farmers: a 5-10% user allocation of the implied market cap is ${usd(0.05 * s.vHat)}-${usd(0.1 * s.vHat)}, spread over ${usd(p.tvl_usd)} of TVL at P(launch) ${pct1(s.pLaunch)} — ` +
       `roughly ${Math.round(nums.yieldLoBps)}-${Math.round(nums.yieldHiBps)} bps a year of implied yield, with break-even capital near ${usd(nums.breakEven)}. ` +
-      `${nums.lowEfficiency ? 'That is Low Capital Efficiency: skip it at small size.' : 'That clears the gas budget at small size.'} That expected value places it #${rank} of ${preTokenCount} pre-token protocols on this board.`,
+      `${nums.lowEfficiency ? 'That is Low Capital Efficiency: skip it at small size.' : 'That clears the gas budget at small size.'} That Peer-Median Implied EV places it #${rank} of ${preTokenCount} pre-token protocols on this board.`,
   );
   return why;
 }
@@ -1759,7 +2140,17 @@ export function peerComparables(p: Protocol, tokenized: Protocol[]): RadarRow['p
 }
 
 export function buildBoard(snapshot: Snapshot, valuation: ValuationModel, odds: OddsModel): RadarRow[] {
-  const field = snapshot.protocols.filter(recordsNoToken);
+  // The ranked field is the recordsNoToken set minus the two audited
+  // set-asides: inherited-token children and structural custody/peg
+  // rows. Both set-asides exempt watchlist rows, so every pre-token
+  // watchlist protocol stays ranked here.
+  const inherited = inheritedTokenRows(snapshot);
+  const inheritedSlugs = new Set(inherited.map((r) => r.slug));
+  const structural = structuralBucketRows(snapshot, inheritedSlugs);
+  const structuralSlugs = new Set(structural.map((r) => r.slug));
+  const field = snapshot.protocols.filter(
+    (p) => recordsNoToken(p) && !inheritedSlugs.has(p.slug) && !structuralSlugs.has(p.slug),
+  );
   const tokenized = snapshot.protocols.filter(recordsToken);
   const watch = new Set(snapshot.watchlist);
   const scored = field.map((p) => ({ p, s: scoreProtocol(p, valuation, odds, snapshot.as_of) }));
@@ -1779,12 +2170,16 @@ export function buildBoard(snapshot: Snapshot, valuation: ValuationModel, odds: 
     const nums = farmNumbers(p, s);
     const pool = Math.round(0.075 * s.vHat);
     const yieldBps = Math.round((s.pLaunch * pool) / Math.max(1, p.tvl_usd) * 10_000);
+    // The rounded implied mcap never falls below the rounded implied
+    // value: a near-zero TVL row whose raw EV rounds to 0 is floored at
+    // 1, and its mcap is floored with it.
+    const impliedMcap = Math.max(Math.round(s.vHat), value);
     rows.push({
       slug: p.slug,
       name: p.name,
       rank,
       implied_value_usd: value,
-      category: p.category,
+      category: p.category ?? 'Unclassified',
       tvl_usd: p.tvl_usd,
       farm_steps: farmPlan(p, s),
       change_7d: p.change_7d,
@@ -1792,7 +2187,7 @@ export function buildBoard(snapshot: Snapshot, valuation: ValuationModel, odds: 
       listed_at: p.listed_at,
       watchlist: watch.has(p.slug),
       p_launch: s.pLaunch,
-      implied_mcap_usd: Math.round(s.vHat),
+      implied_mcap_usd: impliedMcap,
       implied_mcap_lo_usd: Math.round(s.vLo),
       implied_mcap_hi_usd: Math.round(s.vHi),
       est_airdrop_pool_usd: pool,
@@ -1802,7 +2197,7 @@ export function buildBoard(snapshot: Snapshot, valuation: ValuationModel, odds: 
       valuationTerms: s.valuationTerms,
       oddsTerms: s.oddsTerms,
       peers: peerComparables(p, tokenized),
-      why: whyRanked(p, s, rank, field.length, snapshot.protocols.length, valuation.audit.nTrain, odds.hazardUsed, nums),
+      why: whyRanked(p, s, rank, field.length, snapshot.protocols.length, valuation.audit.nTrain, odds.hazardUsed, nums, snapshot.as_of, odds.ctx.ageFloorDate),
     });
   });
   return rows;
@@ -1846,6 +2241,12 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
   const rows = buildBoard(snapshot, valuation, odds);
   const live = liveSetAside(snapshot);
   const tokWatch = tokenizedWatchlist(snapshot);
+  // The same audited set-asides buildBoard applied, exposed for the
+  // dashboard's buckets (computed from the same functions, so the
+  // counts always agree with the board).
+  const inherited = inheritedTokenRows(snapshot);
+  const inheritedSlugs = new Set(inherited.map((r) => r.slug));
+  const structural = structuralBucketRows(snapshot, inheritedSlugs);
   const anomalies = snapshot.protocols.filter(isMcapAnomaly).length;
   const watchPre = snapshot.watchlist.filter((slug) => {
     const p = snapshot.protocols.find((q) => q.slug === slug);
@@ -1870,6 +2271,8 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
     rows,
     live,
     tokenizedWatchlist: tokWatch,
+    inheritedToken: inherited,
+    structuralNonLaunch: structural,
     audit: {
       valuation: valuation.audit,
       odds: odds.audit,
@@ -1888,6 +2291,10 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
         nonFiniteOutputs: nonFinite,
         deterministicFolds: true,
         snapshotSha256,
+        structuralExcluded: structural.length,
+        inheritedExcluded: inherited.length,
+        curePlateau: odds.curePlateau,
+        ageFloorDate: odds.ctx.ageFloorDate,
       },
     },
   };
@@ -1938,6 +2345,17 @@ export function boardIssue(rows: RadarRow[], snapshot: Snapshot): string | null 
     }
   }
   if (allEqual) return 'every implied value is the same';
-  for (const slug of snapshot.watchlist) if (!seen.has(slug)) return `watchlist slug missing from the board: ${slug}`;
+  // The watchlist check applies only to watchlist slugs that are present
+  // in the input snapshot AND satisfy the pre-token filter. A watchlist
+  // protocol that has launched a token (or a fixture snapshot missing a
+  // watchlist slug) lives in the separate tokenized section, not on the
+  // board — requiring it here would be a contradiction, since this same
+  // function forbids tokenized rows in the board.
+  for (const slug of snapshot.watchlist) {
+    const protocol = bySlug.get(slug);
+    if (protocol === undefined) continue;
+    if (!recordsNoToken(protocol)) continue;
+    if (!seen.has(slug)) return `watchlist slug missing from the board: ${slug}`;
+  }
   return null;
 }
