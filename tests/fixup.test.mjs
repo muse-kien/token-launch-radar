@@ -473,7 +473,7 @@ test('the cured sensitivity collapses old mega-TVL holdouts; the headline is unc
   // The headline is the UNCURED hazard: WBTC's headline stays near its
   // propensity — it is the structural bucket, not the cure, that keeps
   // WBTC off the board.
-  assert.ok(Math.abs(wbtcScored.pLaunch - 0.241) < 0.01, `WBTC headline hazard ${wbtcScored.pLaunch} should be ~24.1% uncured`);
+  assert.ok(Math.abs(wbtcScored.pLaunch - 0.225) < 0.01, `WBTC headline hazard ${wbtcScored.pLaunch} should be ~22.5% uncured`);
   const usdd = REAL.protocols.find((q) => q.slug === 'usdd');
   const usddScored = scoreProtocol(usdd, valuation, odds, REAL.as_of);
   assert.ok(Math.abs(usddScored.pLaunch - 0.253) < 0.01, `USDD headline hazard ${usddScored.pLaunch} should be ~25.3% uncured`);

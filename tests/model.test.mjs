@@ -495,7 +495,7 @@ test('the robustness report pins the refit-on-642 sensitivity', NEEDS_SEALED, ()
   assert.equal(rb.perturbations.length, 12, 'refit + 11 perturbations');
   assert.equal(rb.duanFlipCount, 26, '26 of 30 Skip rows flip under Duan');
   assert.ok(Math.abs(rb.duanSkipThreshold - 305544) < 1, `Duan skip threshold ${rb.duanSkipThreshold}`);
-  assert.equal(rb.hazardMonotonicity.rowsChecked, 226);
+  assert.equal(rb.hazardMonotonicity.rowsChecked, 342, 'monotonicity is checked over every scored row (226 ranked + 116 set aside)');
   assert.equal(rb.hazardMonotonicity.nonPositiveCount, 3, 'the 3 youngest rows have non-positive hazards');
   assert.ok(Math.abs(rb.hazardMonotonicity.minDeltaF - -0.763) < 0.01, `min ΔF ${rb.hazardMonotonicity.minDeltaF}`);
   // Every perturbation keeps the board recognisable: worst Spearman ρ ≥ 0.9.
@@ -513,4 +513,37 @@ test('farm verdicts: 8 of the 196 Farm rows lose money at $10,000', NEEDS_SEALED
   const skipped = BOARD.rows.filter((r) => r.low_capital_efficiency);
   assert.equal(skipped.length, 30);
   assert.ok(skipped.every((r) => r.net_usd_per_hr_25k < 0), 'every Skip row still loses money at $25k');
+});
+
+test('v8.1 QC: the missing-age flag reaches the hazard — 6 undated rows carry corrected P(launch)', NEEDS_SEALED, () => {
+  // Regression for the QC round-2 High: logisticFAtAge's stand-in row used to
+  // carry a real listed_at, so the fitted missing-age flag read 0 on the
+  // hazard path and these rows' P(launch) was overstated (e.g. DeFi Saver
+  // 25.5% instead of 24.3%).
+  const expected = {
+    'defi-saver-asset-management': 0.2431,
+    'lightning-network': 0.2443,
+    'noble': 0.2105,
+    'plasma-one': 0.2261,
+    'set-protocol': 0.2601,
+    'abstract': 0.2220,
+  };
+  for (const [slug, p] of Object.entries(expected)) {
+    const proto = REAL.protocols.find((x) => x.slug === slug);
+    assert.ok(proto, `${slug} in the snapshot`);
+    assert.equal(proto.listed_at, null, `${slug} has no recorded listing date`);
+    const row = BOARD.rows.find((r) => r.slug === slug);
+    assert.ok(row, `${slug} ranked`);
+    assert.ok(Math.abs(row.p_launch - p) < 0.001, `${slug} P(launch) ${row.p_launch} ≈ ${p}`);
+  }
+});
+
+test('v8.1 QC: the cured-hazard perturbation actually varies P(launch)', NEEDS_SEALED, () => {
+  // Regression for the QC round-2 Medium: scoreFieldBoard's scaled rows used
+  // to carry the uncured pLaunch into farmNumbers, pinning the cured
+  // perturbation's Farm count at the headline 196 whatever the cure did.
+  const cured = BOARD.audit.robustness.perturbations.find((p) => p.perturbation.includes('Cured hazard'));
+  assert.ok(cured, 'cured perturbation present');
+  assert.equal(cured.farmCount, 195, 'cured Farm count moves off the headline 196');
+  assert.ok(Math.abs(cured.spearmanRho - 0.958) < 0.001, `cured ρ ${cured.spearmanRho}`);
 });

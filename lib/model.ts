@@ -270,7 +270,7 @@ export interface RadarRow extends BoardRow {
   farmer_yield_bps: number; // P x pool / tvl, in basis points
   break_even_capital_usd: number; // capital at which expected yield covers a year of gas
   low_capital_efficiency: boolean; // true when small-account farming is negative-EV
-  /** Net value per operator hour at $10,000 of capital (median-case yield minus gas, divided by annual hours). */
+  /** Net value per operator hour at $10,000 of capital (midpoint-case yield minus gas, divided by annual hours). */
   net_usd_per_hr_10k: number;
   /** Net value per operator hour at $25,000 of capital. */
   net_usd_per_hr_25k: number;
@@ -378,7 +378,7 @@ export interface RobustnessReport {
   duanFlipCount: number;
   /** The break-even threshold a Skip row must sit under to flip under Duan: $25,000 × Duan factor. */
   duanSkipThreshold: number;
-  /** Hazard monotonicity on the ranked board: F(t+365) − F(t) over all ranked rows. */
+  /** Hazard monotonicity over every scored row (ranked board + set-aside buckets): F(t+365) − F(t). */
   hazardMonotonicity: { minDeltaF: number; nonPositiveCount: number; rowsChecked: number };
 }
 
@@ -1959,6 +1959,11 @@ export interface ScoredProtocol {
   ev: number;
   valuationTerms: TermContribution[];
   oddsTerms: TermContribution[];
+  /** True when the 0.01 floor replaced a lower raw fitted value (the
+   * quadratic age term makes the raw 12-month hazard non-positive for
+   * the youngest rows), so the why-text can say so instead of crediting
+   * the hazard (QC round 2, finding F12). */
+  hazardFloored: boolean;
 }
 
 /** Term-by-term contributions, in log points (valuation) or log-odds (odds).
@@ -2013,7 +2018,21 @@ export function logisticFAtAge(p: Protocol, odds: OddsModel, asOf: string, ageDa
   const asOfMs = Date.parse(`${asOf}T00:00:00Z`);
   const listedMs = asOfMs - safeAge * DAY_MS;
   const standin: Protocol = { ...p, listed_at: new Date(listedMs).toISOString().slice(0, 10) };
-  return predictLogistic(odds.fit, designRow(standin, odds.groups, odds.ctx));
+  const row = designRow(standin, odds.groups, odds.ctx);
+  if (p.listed_at === null && odds.groups.includes('age')) {
+    // The stand-in carries a real date, so designRow cleared the
+    // missing-age flag; a protocol with no recorded listing date keeps
+    // the flag, exactly as its training rows were encoded (QC round 2,
+    // finding F3: without this, the hazard for undated rows silently
+    // dropped the fitted missing-age coefficient).
+    let offset = 0;
+    for (const g of FEATURE_GROUPS) {
+      if (g === 'age') break;
+      if (odds.groups.includes(g)) offset += groupColumns(standin, g, odds.ctx).length;
+    }
+    row[offset + 2] = 1;
+  }
+  return predictLogistic(odds.fit, row);
 }
 
 export function scoreProtocol(
@@ -2055,12 +2074,13 @@ export function scoreProtocol(
   // clamp() preserves NaN, so check finiteness explicitly first: a
   // non-finite hazard falls to the 0.01 floor, never to a NaN row.
   if (!Number.isFinite(pLaunch)) pLaunch = 0.01;
+  const hazardFloored = pLaunch < 0.01;
   pLaunch = clamp(pLaunch, 0.01, 0.95);
   if (!Number.isFinite(pLaunchCured)) pLaunchCured = 0.01;
   pLaunchCured = clamp(pLaunchCured, 0.01, 0.95);
   const valuationTerms = termContributions(p, valuation.groups, valuation.ctx, valuation.fit);
   const oddsTerms = termContributions(p, odds.groups, odds.ctx, odds.fit);
-  return { p, pLaunch, pLaunchCured, vHat, vLo, vHi, ev: pLaunch * vHat, valuationTerms, oddsTerms };
+  return { p, pLaunch, pLaunchCured, vHat, vLo, vHi, ev: pLaunch * vHat, valuationTerms, oddsTerms, hazardFloored };
 }
 
 // ---------------------------------------------------------------------------
@@ -2287,8 +2307,8 @@ interface Playbook {
 }
 
 const STRIP =
-  'Start from the numbers: {name} scores P(launch) {p}, a peer-implied market cap near {vhat} (80% interval {vlo}-{vhi}), Peer-Median Implied EV {ev}. ' +
-  'Farm it on {chain} ({gas}); a year of activity costs about {annualGas} in gas. Break-even capital is about {breakEven}, so size inside the {capital} band. ' +
+  'Start from the numbers: {name} scores P(launch) {p}, peer-implied market cap near {vhat} (80% interval {vlo}-{vhi}), Peer-Median Implied EV {ev}. ' +
+  'Farm it on {chain} ({gas}); a year of activity (27 tx: 3 setup + 2/month) costs about {annualGas} in gas. Break-even is about {breakEven}: size at or above it, inside the {capital} band. ' +
   'Setup takes about {setupMin} minutes, then {maintMin} minutes a week. Verdict: {verdict}.';
 
 /** Scale step: branches on chain count and TVL maturity, not boilerplate. */
@@ -2350,7 +2370,7 @@ const PLAYBOOKS: Record<Archetype, Playbook> = {
     setupMin: 30,
     maintMin: 10,
     core: [
-      'Open a vault on {name} with collateral at the low end of the {capital} band and draw debt at 50-60% of the maximum loan-to-value, keeping the health factor at or above 1.70 at all times: CDP snapshots count surviving vaults, and a liquidated vault\'s age dies with it.',
+      'Open a vault on {name} with collateral at just above break-even (about {breakEven}) and draw debt at 50-60% of the maximum loan-to-value, keeping the health factor at or above 1.70 at all times: CDP snapshots count surviving vaults, and a liquidated vault\'s age dies with it.',
       'Hold the minted stablecoin in the same wallet, or park it in {name}\'s own stability pool if it runs one: minters and stability providers are the two positions a CDP launch recognises, and holding both sides doubles the surface a snapshot can credit.',
       'Set a price alert well above the liquidation level and top up collateral the same day it trips: one cheap top-up transaction ({gas}) protects months of accumulated vault age, which is the asset this farm is actually building.',
     ],
@@ -2378,7 +2398,7 @@ const PLAYBOOKS: Record<Archetype, Playbook> = {
     setupMin: 20,
     maintMin: 5,
     core: [
-      'Be honest about the odds first: at P(launch) {p}, {name} is a low-probability farm — deposit only the low end of the {capital} band into one flagship vault on {chain} and treat anything that comes back as a bonus, never as a plan.',
+      'Be honest about the odds first: at P(launch) {p}, {name} is a low-probability farm — deposit only just above break-even (about {breakEven}) into one flagship vault on {chain} and treat anything that comes back as a bonus, never as a plan.',
       'Split the deposit across two vaults with different strategies if {name} offers them: depositor-days accrue per vault, and two strategies double the surface any depositor snapshot would count, for the price of one extra deposit transaction.',
       'Then simply hold: curator vaults reward depositors of record, and churning in and out adds gas cost and withdrawal-queue risk without adding score — check the position monthly, not weekly, and let duration do the work.',
     ],
@@ -2392,7 +2412,7 @@ const PLAYBOOKS: Record<Archetype, Playbook> = {
     setupMin: 45,
     maintMin: 5,
     core: [
-      'Complete {name}\'s onboarding and KYC first — about 30 minutes, one-off — then subscribe the low end of the {capital} band to its flagship product on {chain}: verified, subscribed accounts are the scarce set in RWA, and no position exists until the paperwork clears.',
+      'Complete {name}\'s onboarding and KYC first — about 30 minutes, one-off — then subscribe just above break-even (about {breakEven}) to its flagship product on {chain}: verified, subscribed accounts are the scarce set in RWA, and no position exists until the paperwork clears.',
       'Hold the subscription through at least two full yield or reporting cycles: RWA programs reward duration measured in months, and redeeming inside the first cycle usually forfeits the accrual the whole farm was buying in the first place.',
       'Calendar the product\'s duration and lock-up before adding a second subscription: a second product line adds breadth cheaply once KYC is done, but only if its maturity does not strand capital past a plausible launch window.',
     ],
@@ -2421,7 +2441,7 @@ const PLAYBOOKS: Record<Archetype, Playbook> = {
     maintMin: 5,
     core: [
       'Complete full KYC on {name} and make one modest spot trade of $100-$300: for a custodial venue the verified, active account itself is the only position there is to farm, and it costs about 0.1% in trading fees rather than gas.',
-      'Keep only the low end of the {capital} band on the venue and trade small amounts monthly: account age plus steady activity is the axis, and a custodial balance is counterparty risk — never let the farm outgrow what you can afford to lose to the venue itself.',
+      'Keep only just above break-even (about {breakEven}) on the venue and trade small amounts monthly: account age plus steady activity is the axis, and a custodial balance is counterparty risk — never let the farm outgrow what you can afford to lose to the venue itself.',
       'Turn on every loyalty, points or rewards surface {name} offers and use it at least monthly: if a token ever attaches to this venue, it attaches to those programs first, and enrolment dates are part of the record a launch would read.',
     ],
     traps:
@@ -2434,7 +2454,7 @@ const PLAYBOOKS: Record<Archetype, Playbook> = {
     setupMin: 15,
     maintMin: 5,
     core: [
-      'Size this one honestly: {name} wraps or restakes an asset that already has its own token, so a launch of its own is a tail case — hold only the low end of the {capital} band through it on {chain} and expect nothing back.',
+      'Size this one honestly: {name} wraps or restakes an asset that already has its own token, so a launch of its own is a tail case — hold only just above break-even (about {breakEven}) through it on {chain} and expect nothing back.',
       'Keep the position in one wallet, unbroken, for the whole season: for a pass-through product a long holding history is the only signal worth having, and every move in or out costs fees that eat the tail-case upside.',
       'Check whether holding through {name} still accrues the underlying asset\'s own points or loyalty program; if it does not, hold the underlying directly instead and skip the wrapper entirely — the wrapper\'s only job is not to cost you the underlying\'s rewards.',
     ],
@@ -2448,7 +2468,7 @@ const PLAYBOOKS: Record<Archetype, Playbook> = {
     setupMin: 20,
     maintMin: 10,
     core: [
-      'Use {name}\'s main product on {chain} the way an ordinary user would — one genuine position or trade at the low end of the {capital} band, held rather than flipped: {axis} is what a snapshot would read, and {gas} keeps each interaction cheap.',
+      'Use {name}\'s main product on {chain} the way an ordinary user would — one genuine position or trade at just above break-even (about {breakEven}), held rather than flipped: {axis} is what a snapshot would read, and {gas} keeps each interaction cheap.',
       'Return every 2-3 weeks for one further genuine interaction — a second deposit, a rebalance, a claim — so the wallet\'s history spans the season in distinct active weeks instead of a single busy day that reads as exactly what it is.',
       'Read {name}\'s docs and fee schedule before scaling anything: in an unclassified category the fee trap is invisible until it has been paid, so cap total fees at 2% of position value per month and stop if the product cannot beat that.',
     ],
@@ -2465,7 +2485,7 @@ export function farmPlan(p: Protocol, s: ScoredProtocol): string[] {
   const arch = archetypeFor(p.category);
   const book = PLAYBOOKS[arch];
   const verdict = nums.lowEfficiency
-    ? `Low Capital Efficiency / Skip for Small Size — break-even capital is about ${usd(nums.breakEven)}, so a small farm expects less than its gas costs`
+    ? `Low Capital Efficiency / Skip for Small Size — break-even about ${usd(nums.breakEven)}; a small farm expects less than its gas costs`
     : `clears gas below $25k — break-even capital is about ${usd(nums.breakEven)}`;
   // Scale branches: chain count and TVL maturity change the sizing, so
   // the scale step says something different for a 1-chain early pool
@@ -2483,7 +2503,7 @@ export function farmPlan(p: Protocol, s: ScoredProtocol): string[] {
       ? `at ${usd(p.tvl_usd)} of TVL this is a mature, heavily diluted pool: size for the ${Math.round(nums.yieldLoBps)}-${Math.round(nums.yieldHiBps)} bps-a-year yield range, not for the headline TVL`
       : p.tvl_usd >= 100_000_000
         ? `at ${usd(p.tvl_usd)} of TVL this is a scaling pool: early enough that the yield range still clears gas, late enough to check fee growth monthly`
-        : `at ${usd(p.tvl_usd)} of TVL this is an early, small pool: the yield range is attractive, but one whale exit can halve the TVL, so cap the position at the low end of the ${nums.capitalBand} band`;
+        : `at ${usd(p.tvl_usd)} of TVL this is an early, small pool: the yield range is attractive, but one whale exit can halve the TVL, so keep the position small — near break-even (about ${usd(nums.breakEven)}), and never below it`;
   const ctx: FarmCtx = {
     name: p.name,
     chain: nums.chain,
@@ -2553,7 +2573,10 @@ export function whyRanked(
   why.push(
     `A launch is not certain: P(launch) = ${pct1(s.pLaunch)} comes from an L2 logistic fit of has_token over all ${totalCount} protocols, using ${oddsMethod}. ` +
       `The cured sensitivity is ${pct1(s.pLaunchCured)}. ` +
-      `Term contributions in log-odds points: ${oddsTerms === '' ? 'intercept only' : oddsTerms}. Peer-Median Implied EV is the product: ${pct1(s.pLaunch)} of ${usd(s.vHat)} is ${usd(s.ev)}. ` +
+      (s.hazardFloored
+        ? `Note: at this protocol's age the raw fitted value falls below the model's 1.0% floor${hazardUsed ? ' — the quadratic age term makes the 12-month difference F(t+365) − F(t) non-positive for the youngest protocols —' : ''} so P(launch) is shown at the floor, not at the raw fit. `
+        : '') +
+      `Term contributions to the log-odds of F(t) — the fitted tokenized share at this protocol's current age, from which the 12-month hazard is taken; they explain F(t), not P(launch) directly — in log-odds points: ${oddsTerms === '' ? 'intercept only' : oddsTerms}. Peer-Median Implied EV is the product: ${pct1(s.pLaunch)} of ${usd(s.vHat)} is ${usd(s.ev)}. ` +
       `Homoscedastic Duan smearing is omitted from levels for outlier robustness and leaves all ranks unchanged.`,
   );
   if (p.change_7d === null) {
@@ -2576,7 +2599,7 @@ export function whyRanked(
   }
   if (p.chains.length > 0) {
     why.push(
-      `It runs on ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'} (${p.chains.slice(0, 4).join(', ')}${p.chains.length > 4 ? ', ...' : ''}); the fitted chain term uses ln(chain count) plus an Empirical-Bayes chain prior averaged over those chains.`,
+      `It runs on ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'} (${p.chains.slice(0, 4).join(', ')}${p.chains.length > 4 ? ', ...' : ''}); ${s.valuationTerms.some((t) => t.group === 'chain') || s.oddsTerms.some((t) => t.group === 'chain') ? 'the fitted chain term uses ln(chain count) plus an Empirical-Bayes chain prior averaged over those chains.' : 'no chain term survived the out-of-sample gates for either target on this snapshot, so its chains carry no weight in its scores — the count is context, not an input.'}`,
     );
   } else {
     why.push('No chains are recorded, so the chain term takes the global prior and ln(1) = 0 for chain count.');
@@ -2697,9 +2720,10 @@ export function buildBoard(snapshot: Snapshot, valuation: ValuationModel, odds: 
 // is the one the v7.3 QA rounds asked for — Target 2 refit on the 642
 // eligible rows (416 tokenized + 226 ranked) instead of all 758, so the
 // 116 set-aside rows stop pulling the fitted tokenization rates down.
-// The 18 inherited-token children are excluded from that refit (under
-// the inheritance rule they carry has_token = 1, so coding them 0 would
-// be label corruption); the 98 structural rows are dropped outright.
+// The 18 inherited-token children are excluded from that refit (the
+// inheritance rule treats them as already tokenized, so the refit drops
+// them rather than train on a label the entry itself disputes); the 98
+// structural rows are dropped outright.
 // ---------------------------------------------------------------------------
 
 /** Spearman rank correlation between two rank maps over the same slugs. */
@@ -2736,6 +2760,11 @@ function scoreFieldBoard(
     const ev = opts.useCured ? s.pLaunchCured * s.vHat : s.pLaunch * s.vHat * (opts.duanMultiplier ?? 1);
     const scaled: ScoredProtocol = {
       ...s,
+      // The cured perturbation must score farm economics at the cured
+      // probability too: farmNumbers reads pLaunch, so without this the
+      // cured row's Farm count was forced to the headline's (QC round 2,
+      // finding F4).
+      pLaunch: opts.useCured ? s.pLaunchCured : s.pLaunch,
       vHat: s.vHat * (opts.duanMultiplier ?? 1),
       vLo: s.vLo * (opts.duanMultiplier ?? 1),
       vHi: s.vHi * (opts.duanMultiplier ?? 1),
@@ -2813,9 +2842,26 @@ function refitWithLambda(
     snapshot.protocols.map(oddsTarget),
     lambda,
   );
+  // The refit must re-derive the hazard decision from its own fit: the
+  // headline's hazardUsed follows the sign of the raw ln(age) slope, and
+  // a refit that flipped that sign would otherwise keep scoring on the
+  // hazard path with a falling curve (QC round 2, finding F15).
+  let refitHazardUsed = odds.hazardUsed;
+  let refitAgeSlope = odds.ageSlope;
+  let refitAgeBetas = odds.ageBetas;
+  if (odds.groups.includes('age')) {
+    let offset = 0;
+    for (const g of FEATURE_GROUPS) {
+      if (g === 'age') break;
+      if (odds.groups.includes(g)) offset += groupColumns(snapshot.protocols[0], g, oddsCtx).length;
+    }
+    refitAgeSlope = oddsFit.beta[offset] / (oddsFit.std[offset] || 1);
+    refitAgeBetas = { lnAge: oddsFit.beta[offset], lnAgeSq: oddsFit.beta[offset + 1], missingAge: oddsFit.beta[offset + 2] };
+    refitHazardUsed = refitAgeSlope > 0;
+  }
   return {
     valuation: { ...valuation, ctx: valCtx, fit: valFit },
-    odds: { ...odds, ctx: oddsCtx, fit: oddsFit },
+    odds: { ...odds, ctx: oddsCtx, fit: oddsFit, hazardUsed: refitHazardUsed, ageSlope: refitAgeSlope, ageBetas: refitAgeBetas },
   };
 }
 
@@ -2982,7 +3028,10 @@ export function computeRobustness(
   let nonPositiveCount = 0;
   let rowsChecked = 0;
   if (odds.hazardUsed) {
-    for (const p of field) {
+    // Every scored row — the ranked board AND the set-aside buckets,
+    // whose p_launch is displayed too (QC round 2, finding F12: the
+    // ranked-only check missed 4 floored set-aside rows).
+    for (const p of snapshot.protocols.filter((q) => recordsNoToken(q))) {
       const days = ageDays(asOf, p.listed_at);
       const age = days === null ? Math.max(1, odds.ctx.ageFloorDays) : Math.max(1, days);
       const fT = logisticFAtAge(p, odds, asOf, age);

@@ -109,8 +109,8 @@ test('README top-15, accounting, watchlist and farm counts match the build', NEE
   // Watchlist coverage in the top 50, computed from the build.
   const watchlist = new Set(REAL.watchlist);
   const inTop50 = rows.slice(0, 50).filter((r) => watchlist.has(r.slug)).length;
-  assert.equal(inTop50, 27, '27 watchlist rows in the top 50');
-  assert.ok(readme.includes('27 of the 40 watchlist protocols sit in the top 50'), 'README states the 27/40 top-50 count');
+  assert.equal(inTop50, 26, '26 watchlist rows in the top 50');
+  assert.ok(readme.includes('26 of the 40 watchlist protocols sit in the top 50'), 'README states the 26/40 top-50 count');
 
   // Farm verdict split sums to 226.
   const skipped = rows.filter((r) => r.low_capital_efficiency).length;

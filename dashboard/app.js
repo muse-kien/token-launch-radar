@@ -10,9 +10,11 @@
     var sign = n < 0 ? '-' : '';
     var a = Math.abs(n);
     if (a >= 1e9) return sign + '$' + (a / 1e9).toFixed(2) + 'B';
+    if (a >= 999500) return sign + '$' + (a / 1e6).toFixed(1) + 'M';
     if (a >= 1e6) return sign + '$' + (a / 1e6).toFixed(1) + 'M';
     if (a >= 1e3) return sign + '$' + (a / 1e3).toFixed(0) + 'K';
-    return sign + '$' + a;
+    if (a >= 999.5) return sign + '$1K';
+    return sign + '$' + a.toFixed(0);
   }
   function full(n) {
     if (!finite(n)) return '—';
@@ -68,7 +70,7 @@
   var live = Array.isArray(R.live) ? R.live : [];
   var tokWatch = Array.isArray(R.tokenizedWatchlist) ? R.tokenizedWatchlist : [];
   var audit = R.audit || null;
-  var bySlug = {};
+  var bySlug = Object.create(null);
   rows.forEach(function (r) { bySlug[r.slug] = r; });
 
   // The two top-board rows whose known limitation the snapshot cannot catch. Display only: no slug here influences any score, rank or figure.
@@ -88,7 +90,7 @@
     var wl = rows.filter(function (r) { return r.watchlist; }).length;
     var items = [
       [String(R.counts.protocols), 'protocols in the snapshot'],
-      [String(R.counts.pre_token), 'ranked on this board'],
+      [String(rows.length), 'ranked on this board'],
       [String(wl) + ' / ' + R.counts.watchlist, 'watchlist protocols covered'],
       [compact(top.implied_value_usd), 'top Peer-Median Implied EV: ' + top.name],
     ];
@@ -235,7 +237,7 @@
     var host = el('audit');
     if (!audit) { host.innerHTML = '<p>No audit data in this build.</p>'; return; }
     var v = audit.valuation, o = audit.odds, g = audit.integrity;
-    var html = '<h3>Valuation — ridge on ln(mcap/TVL), ' + v.nTrain + ' tokenized peers with mcap &gt; 0</h3>' +
+    var html = '<h3>Valuation — ridge on ln(mcap/TVL), ' + v.nTrain + ' tokenized peers with mcap &gt; 0 and TVL &gt; 0</h3>' +
       '<p>Intercept (mean ln(mcap/TVL)) ' + v.intercept.toFixed(3) + '. Held-out RMSE: stratified 5-fold ' +
       v.test1Rmse.toFixed(3) + ' vs intercept-only baseline ' + v.baselineTest1Rmse.toFixed(3) +
       '; temporal cohort holdout ' + v.test2Rmse.toFixed(3) + ' vs baseline ' + v.baselineTest2Rmse.toFixed(3) +
@@ -252,7 +254,7 @@
             (finite(v.oofMedianResidual) ? (v.oofMedianResidual >= 0 ? '+' : '') + v.oofMedianResidual.toFixed(2) : '—') +
             ' log points — the point estimate is the conditional median only if the log residuals are symmetric. ' +
             'Empirical 80% PI coverage out-of-fold ' +
-            (finite(v.pi80Coverage) ? (v.pi80Coverage * 100).toFixed(1) + '%' : '—') + ' (target 80%).</p>');
+            (finite(v.pi80Coverage) ? (v.pi80Coverage * 100).toFixed(1) + '%' : '—') + ' (target 80%; the band is the 10th–90th percentile of those same out-of-fold residuals, so this is a consistency check, not independent validation).</p>');
         }
         if (Array.isArray(v.categoryResiduals) && v.categoryResiduals.length > 0) {
           parts.push('<table><thead><tr><th>Category</th><th class="num">n</th><th class="num">Median observed mcap/TVL</th><th class="num">Median predicted mcap/TVL</th><th class="num">OOF log-residual bias</th><th class="num">80% PI coverage</th></tr></thead><tbody>' +
@@ -331,7 +333,7 @@
         var mono = rb.hazardMonotonicity && finite(rb.hazardMonotonicity.minDeltaF)
           ? 'Hazard monotonicity: F(t+365) − F(t) is positive on ' +
             (rb.hazardMonotonicity.rowsChecked - rb.hazardMonotonicity.nonPositiveCount) + ' of ' +
-            rb.hazardMonotonicity.rowsChecked + ' ranked rows (smallest ΔF ' +
+            rb.hazardMonotonicity.rowsChecked + ' scored rows (smallest ΔF ' +
             rb.hazardMonotonicity.minDeltaF.toFixed(3) + '); the ' + rb.hazardMonotonicity.nonPositiveCount +
             ' non-positive rows are the youngest protocols, whose hazard is floored at 0.01 — see the README. '
           : '';
@@ -428,7 +430,9 @@
   function route() {
     var hash = location.hash || '';
     var detail = hash.match(/^#\/detail\/(.+)$/);
-    var r = detail ? bySlug[decodeURIComponent(detail[1])] : undefined;
+    var slug = null;
+    if (detail) { try { slug = decodeURIComponent(detail[1]); } catch (e) { slug = null; } }
+    var r = slug ? bySlug[slug] : undefined;
     if (hash === '#/filter/watchlist') {
       state.watch = true;
       var w = el('watch-only');

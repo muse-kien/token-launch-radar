@@ -89,3 +89,32 @@ test(
     }
   },
 );
+
+test(
+  'outputs are byte-identical under different time zones',
+  { timeout: 120_000, skip: snapshot === null ? SKIP_NO_SNAPSHOT : false },
+  () => {
+    const outNY = mkdtempSync(join(tmpdir(), 'token-radar-tz-ny-'));
+    const outTK = mkdtempSync(join(tmpdir(), 'token-radar-tz-tk-'));
+    try {
+      execFileSync(process.execPath, ['main.ts', '--input', snapshot], {
+        cwd: repoDir,
+        env: { ...process.env, MAKEFUN_OUTPUT_DIR: outNY, TZ: 'America/New_York' },
+        encoding: 'utf8',
+        timeout: 55_000,
+      });
+      execFileSync(process.execPath, ['main.ts', '--input', snapshot], {
+        cwd: repoDir,
+        env: { ...process.env, MAKEFUN_OUTPUT_DIR: outTK, TZ: 'Asia/Tokyo' },
+        encoding: 'utf8',
+        timeout: 55_000,
+      });
+      for (const file of ['board.json', 'data.js', 'dossier.json']) {
+        assert.equal(sha256(join(outNY, file)), sha256(join(outTK, file)), `${file} differs across time zones`);
+      }
+    } finally {
+      rmSync(outNY, { recursive: true, force: true });
+      rmSync(outTK, { recursive: true, force: true });
+    }
+  },
+);
