@@ -69,6 +69,9 @@ function row(overrides = {}) {
     est_airdrop_pool_usd: 7_407_407,
     farmer_yield_bps: 617,
     break_even_capital_usd: 1500,
+    net_usd_per_hr_10k: 1.5,
+    net_usd_per_hr_25k: 4.42,
+    annual_hours: 4.67,
     low_capital_efficiency: false,
     valuationTerms: [{ group: 'ln_tvl', label: 'ln(TVL)', contribution: -0.5, kept: true }],
     oddsTerms: [{ group: 'age', label: 'ln(age)', contribution: 0.3, kept: true }],
@@ -88,6 +91,12 @@ function audit(overrides = {}) {
       duanSmearing: 12.22,
       pi80Lo: -2.71,
       pi80Hi: 2.18,
+      oofMedianResidual: 0.018,
+      pi80Coverage: 0.797,
+      impliedR2: 0.16,
+      categoryResiduals: [
+        { category: 'Lending', n: 15, medianObservedMcapTvl: 0.132, medianPredictedMcapTvl: 0.37, oofBias: -0.59, pi80Coverage: 0.67 },
+      ],
       test1Rmse: 2.09,
       test2Rmse: 2.15,
       baselineTest1Rmse: 2.28,
@@ -112,9 +121,22 @@ function audit(overrides = {}) {
       ece: 0.055,
       hazardUsed: true,
       ageSlope: 1.06,
+      intercept: 0.224,
+      ageBetas: { lnAge: 1.107, lnAgeSq: 0.709, missingAge: -0.133 },
+      ebPriorM: 10,
       curePlateau: 0.79,
       curePlateauN: 163,
       curePlateauTokenized: 129,
+      cureCalibration: {
+        buckets: [
+          { ageLoDays: 0, ageHiDays: 365, n: 160, observedRate: 0.325, meanUncured: 0.132, meanCure: 0.105 },
+          { ageLoDays: 365, ageHiDays: 730, n: 183, observedRate: 0.383, meanUncured: 0.38, meanCure: 0.301 },
+          { ageLoDays: 730, ageHiDays: 1095, n: 139, observedRate: 0.547, meanUncured: 0.534, meanCure: 0.423 },
+          { ageLoDays: 1095, ageHiDays: null, n: 163, observedRate: 0.791, meanUncured: 0.689, meanCure: 0.545 },
+        ],
+        maeCure: 0.167,
+        maeUncured: 0.077,
+      },
       coefficients: [],
       terms: [
         { group: 'age', label: 'ln(age)', kept: true, test1: 0.59, test2: 0.63, test1Baseline: 0.64, test2Baseline: 0.7, reason: 'kept: improves out-of-sample log-loss and Brier score on both held-out tests' },
@@ -136,6 +158,27 @@ function audit(overrides = {}) {
       inheritedExcluded: 18,
       curePlateau: 0.79,
       ageFloorDate: '2021-10-20',
+    },
+    robustness: {
+      refit642: {
+        nTrain: 642,
+        baseRate: 0.648,
+        keptGroups: ['age', 'cat_eb', 'ln_tvl'],
+        test1LogLoss: 0.499,
+        test2LogLoss: 0.607,
+        headlineTest1LogLoss: 0.59,
+        headlineTest2LogLoss: 0.647,
+        spearmanRho: 0.97,
+        top15Overlap: 10,
+        top50Overlap: 44,
+        largestMoves: [{ name: 'Metric V1', fromRank: 188, toRank: 106 }],
+      },
+      perturbations: [
+        { perturbation: 'Target 2 refit on 642 eligible rows', spearmanRho: 0.97, top15Overlap: 10, top50Overlap: 44, medianEvUsd: 1764539, farmCount: 198 },
+      ],
+      hazardMonotonicity: { minDeltaF: -0.763, nonPositiveCount: 3, rowsChecked: 226 },
+      duanFlipCount: 26,
+      duanSkipThreshold: 305544,
     },
     ...overrides,
   };
@@ -239,6 +282,7 @@ test('a normal board renders rows, stats, the set-aside list and the audit panel
   assert.match(body, /Second &lt;Protocol&gt;/, 'protocol names are escaped in the board');
   assert.ok(!body.includes('<Protocol>'), 'no raw markup from data reaches the page');
   assert.match(body, /Skip for small size/, 'low-efficiency rows carry their flag');
+  assert.match(body, /\+\$1\.50 \/ \+\$4\.42/, 'the board carries the Net $/hr ($10k / $25k) column');
   assert.match(elements.get('stats').innerHTML, /top Peer-Median Implied EV: Example/);
   assert.match(elements.get('live-body').innerHTML, /Live One/);
   assert.match(elements.get('tokenized-note').textContent, /0 of the 40 watchlist protocols record a token/);
@@ -246,6 +290,19 @@ test('a normal board renders rows, stats, the set-aside list and the audit panel
   assert.match(auditHtml, /Kept/, 'the audit panel names kept terms');
   assert.match(auditHtml, /Rejected/, 'the audit panel names rejected terms');
   assert.match(auditHtml, /0 tokenized rows inside the pre-token rank/);
+  assert.match(auditHtml, /Calibration &amp; residual diagnostics — Target 1/, 'the audit panel carries the Target 1 calibration block');
+  assert.match(auditHtml, /Implied out-of-sample R² 16\.0%/, 'the audit panel states the implied R²');
+  assert.match(auditHtml, /Out-of-fold median residual \+0\.02 log points/);
+  assert.match(auditHtml, /Empirical 80% PI coverage out-of-fold 79\.7%/);
+  assert.match(auditHtml, /Lending/, 'the per-category residual table renders');
+  assert.match(auditHtml, /Age betas \(standardized\): ln\(age\) \+1\.107, ln\(age\)² \+0\.709, missing-age flag -0\.133/, 'the audit panel states the three age betas separately');
+  assert.match(auditHtml, /Empirical-Bayes prior strength m = 10/);
+  assert.match(auditHtml, /0–1y/, 'the Target 2 calibration table renders its age buckets');
+  assert.match(auditHtml, /Mean absolute error: cured 0\.167 vs uncured 0\.077/);
+  assert.match(auditHtml, /Robustness — how much does the board move/, 'the audit panel carries the robustness section');
+  assert.match(auditHtml, /Spearman ρ vs the headline board 0\.970/);
+  assert.match(auditHtml, /Metric V1 #188 → #106/, 'the largest refit moves render');
+  assert.match(auditHtml, /26 of the 30 Skip rows would flip to Farm/);
   assert.equal(elements.get('row-count').textContent, '2 of 2 protocols');
 });
 
@@ -265,6 +322,10 @@ test('the detail hash route renders the protocol’s decomposition and farm plan
   assert.match(detail, /Nearest tokenized peers/);
   assert.match(detail, /step one, long enough/);
   assert.match(detail, /ln\(TVL\)/);
+  assert.match(detail, /Clears gas below \$25k/, 'the detail view states the farm verdict');
+  assert.match(detail, /\+\$1\.50/, 'the detail view states net $/hr at $10k');
+  assert.match(detail, /\+\$4\.42/, 'the detail view states net $/hr at $25k');
+  assert.match(detail, /4\.67 h/, 'the detail view states annual operator hours');
   assert.equal(elements.get('detail').hidden, false);
 });
 
@@ -354,6 +415,7 @@ test('disclosed-limitation rows carry a badge on the board and a note in the det
   assert.equal((body.match(/Disclosed limitation/g) || []).length, 1, 'exactly the disclosed row is badged');
   const usdd = boot(radar, { hash: '#/detail/usdd' });
   assert.match(usdd.elements.get('detail').innerHTML, /Known limitation, disclosed: its parent ecosystem TRON already has TRX/);
+  assert.match(usdd.elements.get('detail').innerHTML, /Farm\* \(mechanical; disclosed limitation\)/, 'the disclosed-limitation row carries the mechanical Farm* verdict');
   const plain = boot(radar, { hash: '#/detail/plain' });
   assert.ok(!plain.elements.get('detail').innerHTML.includes('Known limitation, disclosed'), 'an undisclosed row carries no note');
 });

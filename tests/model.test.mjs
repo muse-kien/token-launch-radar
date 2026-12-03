@@ -432,3 +432,85 @@ test('the board’s top watchlist row is a genuine launch candidate, not a giant
   assert.ok(watchRows[0].rank <= 50, `top watchlist row at #${watchRows[0].rank}`);
   assert.ok(watchRows.slice(0, 5).every((r) => r.tvl_usd < 5_000_000_000), 'top watchlist rows are not the multi-billion giants');
 });
+
+// --- v8: farm economics, calibration diagnostics and robustness ---------
+
+test('every ranked row carries finite net $/hr and annual hours', NEEDS_SNAPSHOT, () => {
+  for (const row of BOARD.rows) {
+    assert.ok(Number.isFinite(row.net_usd_per_hr_10k), `${row.slug} net $/hr at $10k`);
+    assert.ok(Number.isFinite(row.net_usd_per_hr_25k), `${row.slug} net $/hr at $25k`);
+    assert.ok(Number.isFinite(row.annual_hours) && row.annual_hours > 0, `${row.slug} annual hours`);
+    // Net $/hr at $25k is always above net $/hr at $10k: same gas, more yield.
+    assert.ok(row.net_usd_per_hr_25k > row.net_usd_per_hr_10k, `${row.slug} net $/hr ordering`);
+  }
+  // USDD #1: +$0.34/hr at $10k, +$1.96/hr at $25k (30 min setup + 10 min/wk).
+  const usdd = BOARD.rows[0];
+  assert.equal(usdd.slug, 'usdd');
+  assert.ok(Math.abs(usdd.net_usd_per_hr_10k - 0.34) < 0.01, `USDD net/hr $10k ${usdd.net_usd_per_hr_10k}`);
+  assert.ok(Math.abs(usdd.net_usd_per_hr_25k - 1.96) < 0.01, `USDD net/hr $25k ${usdd.net_usd_per_hr_25k}`);
+  assert.ok(Math.abs(usdd.annual_hours - 9.17) < 0.01, `USDD annual hours ${usdd.annual_hours}`);
+});
+
+test('the valuation audit carries calibration diagnostics', NEEDS_SEALED, () => {
+  const v = BOARD.audit.valuation;
+  assert.ok(Math.abs(v.intercept - -1.496) < 0.001, `valuation intercept ${v.intercept}`);
+  assert.ok(Math.abs(v.coefficients[0].coefficient - -0.925) < 0.001, `ln(TVL) beta ${v.coefficients[0].coefficient}`);
+  assert.ok(Math.abs(v.oofMedianResidual - 0.018) < 0.005, `OOF median residual ${v.oofMedianResidual}`);
+  assert.ok(Math.abs(v.pi80Coverage - 0.797) < 0.01, `80% PI OOF coverage ${v.pi80Coverage}`);
+  assert.ok(Math.abs(v.impliedR2 - 0.160) < 0.005, `implied R² ${v.impliedR2}`);
+  assert.equal(v.categoryResiduals.length, 8, 'top 8 categories by peer count');
+  assert.deepEqual(
+    v.categoryResiduals.map((c) => c.category).sort(),
+    ['Basis Trading', 'CEX', 'Canonical Bridge', 'Dexs', 'Lending', 'Liquid Staking', 'RWA', 'Yield'].sort(),
+  );
+  const lending = v.categoryResiduals.find((c) => c.category === 'Lending');
+  assert.equal(lending.n, 15);
+  assert.ok(Math.abs(lending.oofBias - -0.59) < 0.01, `Lending OOF bias ${lending.oofBias}`);
+  assert.ok(Math.abs(lending.pi80Coverage - 0.667) < 0.01, `Lending PI coverage ${lending.pi80Coverage}`);
+});
+
+test('the odds audit exposes intercept, age betas and EB prior strength', NEEDS_SEALED, () => {
+  const o = BOARD.audit.odds;
+  assert.ok(Math.abs(o.intercept - 0.224) < 0.001, `odds intercept ${o.intercept}`);
+  assert.ok(Math.abs(o.ageBetas.lnAge - 1.107) < 0.001, `ln(age) beta ${o.ageBetas.lnAge}`);
+  assert.ok(Math.abs(o.ageBetas.lnAgeSq - 0.709) < 0.001, `ln(age)² beta ${o.ageBetas.lnAgeSq}`);
+  assert.ok(Math.abs(o.ageBetas.missingAge - -0.133) < 0.001, `missing-age beta ${o.ageBetas.missingAge}`);
+  assert.equal(o.ebPriorM, 10, 'EB prior strength m = 10');
+  // The three age betas sum to the old combined +1.68.
+  assert.ok(Math.abs(o.ageBetas.lnAge + o.ageBetas.lnAgeSq + o.ageBetas.missingAge - 1.683) < 0.001);
+});
+
+test('the robustness report pins the refit-on-642 sensitivity', NEEDS_SEALED, () => {
+  const rb = BOARD.audit.robustness;
+  const refit = rb.refit642;
+  assert.equal(refit.nTrain, 642);
+  assert.ok(Math.abs(refit.baseRate - 0.648) < 0.001, `refit base rate ${refit.baseRate}`);
+  assert.deepEqual([...refit.keptGroups].sort(), ['age', 'cat_eb', 'ln_tvl']);
+  assert.ok(Math.abs(refit.spearmanRho - 0.970) < 0.001, `refit Spearman ρ ${refit.spearmanRho}`);
+  assert.equal(refit.top15Overlap, 10);
+  assert.equal(refit.top50Overlap, 44);
+  assert.equal(refit.largestMoves[0].name, 'Metric V1');
+  assert.equal(refit.largestMoves[0].fromRank, 188);
+  assert.equal(refit.largestMoves[0].toRank, 106);
+  assert.equal(rb.perturbations.length, 12, 'refit + 11 perturbations');
+  assert.equal(rb.duanFlipCount, 26, '26 of 30 Skip rows flip under Duan');
+  assert.ok(Math.abs(rb.duanSkipThreshold - 305544) < 1, `Duan skip threshold ${rb.duanSkipThreshold}`);
+  assert.equal(rb.hazardMonotonicity.rowsChecked, 226);
+  assert.equal(rb.hazardMonotonicity.nonPositiveCount, 3, 'the 3 youngest rows have non-positive hazards');
+  assert.ok(Math.abs(rb.hazardMonotonicity.minDeltaF - -0.763) < 0.01, `min ΔF ${rb.hazardMonotonicity.minDeltaF}`);
+  // Every perturbation keeps the board recognisable: worst Spearman ρ ≥ 0.9.
+  for (const p of rb.perturbations) {
+    assert.ok(p.spearmanRho >= 0.9, `${p.perturbation}: ρ ${p.spearmanRho}`);
+    assert.ok(p.top15Overlap >= 10, `${p.perturbation}: top-15 overlap ${p.top15Overlap}`);
+  }
+});
+
+test('farm verdicts: 8 of the 196 Farm rows lose money at $10,000', NEEDS_SEALED, () => {
+  const farm = BOARD.rows.filter((r) => !r.low_capital_efficiency);
+  assert.equal(farm.length, 196);
+  assert.equal(farm.filter((r) => r.net_usd_per_hr_10k < 0).length, 8, 'Farm rows net-negative at $10k');
+  assert.ok(farm.every((r) => r.net_usd_per_hr_25k > 0), 'every Farm row is net-positive at $25k');
+  const skipped = BOARD.rows.filter((r) => r.low_capital_efficiency);
+  assert.equal(skipped.length, 30);
+  assert.ok(skipped.every((r) => r.net_usd_per_hr_25k < 0), 'every Skip row still loses money at $25k');
+});

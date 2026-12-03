@@ -138,7 +138,7 @@ table {
   border-radius: var(--radius);
   overflow: hidden;
 }
-th, td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th, td { padding: 9px 8px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: middle; }
 thead th {
   font-size: 12px;
   letter-spacing: 0.06em;

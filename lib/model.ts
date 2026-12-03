@@ -150,6 +150,26 @@ export interface ValuationAudit {
   baselineTest2Rmse: number;
   coefficients: { group: string; coefficient: number }[];
   terms: TermAudit[];
+  /** Median out-of-fold log-residual (the point estimate is the conditional median only if this is near 0). */
+  oofMedianResidual: number;
+  /** Share of out-of-fold predictions whose residual falls inside the 80% prediction interval (target 0.80). */
+  pi80Coverage: number;
+  /** Out-of-sample R² from Test 1: 1 − (test1Rmse² / baselineTest1Rmse²). */
+  impliedR2: number;
+  /** Per-category out-of-fold residual check, top 8 categories by peer count. */
+  categoryResiduals: CategoryResidual[];
+}
+
+/** One category's out-of-fold valuation check (Target 1). */
+export interface CategoryResidual {
+  category: string;
+  n: number;
+  medianObservedMcapTvl: number;
+  medianPredictedMcapTvl: number;
+  /** Mean out-of-fold log-residual (y − ŷ) in the category: positive means the curve under-prices it. */
+  oofBias: number;
+  /** Share of the category's out-of-fold predictions inside the 80% prediction interval. */
+  pi80Coverage: number;
 }
 
 export interface OddsAudit {
@@ -166,6 +186,12 @@ export interface OddsAudit {
   ece: number; // expected calibration error on out-of-fold predictions
   hazardUsed: boolean; // true when the age term survived with a positive slope
   ageSlope: number | null;
+  /** Fitted logistic intercept (standardized-feature scale). */
+  intercept: number;
+  /** The age group's three standardized betas separately (null when the age term is not kept). */
+  ageBetas: { lnAge: number; lnAgeSq: number; missingAge: number } | null;
+  /** Empirical-Bayes prior strength m used for the category/chain priors. */
+  ebPriorM: number;
   curePlateau: number; // empirical mature-cohort plateau c (kept only as a sensitivity: the headline hazard uses c = 1)
   curePlateauN: number; // protocols older than 3 years the plateau was estimated from
   curePlateauTokenized: number; // of those, how many record a token
@@ -195,6 +221,8 @@ export interface CureCalibration {
 export interface ModelAudit {
   valuation: ValuationAudit;
   odds: OddsAudit;
+  /** Rank-stability / sensitivity report (v8): the refit-on-642 sensitivity plus one perturbation per row. Null only when the report could not run. */
+  robustness: RobustnessReport | null;
   integrity: {
     snapshotProtocols: number;
     snapshotWatchlist: number;
@@ -242,6 +270,12 @@ export interface RadarRow extends BoardRow {
   farmer_yield_bps: number; // P x pool / tvl, in basis points
   break_even_capital_usd: number; // capital at which expected yield covers a year of gas
   low_capital_efficiency: boolean; // true when small-account farming is negative-EV
+  /** Net value per operator hour at $10,000 of capital (median-case yield minus gas, divided by annual hours). */
+  net_usd_per_hr_10k: number;
+  /** Net value per operator hour at $25,000 of capital. */
+  net_usd_per_hr_25k: number;
+  /** Operator hours per year: setup minutes / 60 + 52 × weekly minutes / 60. */
+  annual_hours: number;
   valuationTerms: TermContribution[];
   oddsTerms: TermContribution[];
   peers: { slug: string; name: string; mcap_usd: number; mcap_tvl: number }[];
@@ -308,6 +342,44 @@ export interface Radar {
   inheritedToken: InheritedTokenRow[];
   structuralNonLaunch: StructuralRow[];
   audit: ModelAudit;
+}
+
+/** One perturbation of the fitted board, compared against the headline board over all 226 ranked rows. */
+export interface SensitivityRow {
+  perturbation: string;
+  spearmanRho: number; // Spearman rank correlation vs the headline board
+  top15Overlap: number; // rows shared with the headline top 15
+  top50Overlap: number; // rows shared with the headline top 50
+  medianEvUsd: number;
+  farmCount: number; // rows with break-even capital ≤ $25,000 under the perturbation
+  note: string;
+}
+
+/** The Target 2 refit-on-642 sensitivity: the same odds model refit on the 642 eligible rows only. */
+export interface Refit642Detail {
+  nTrain: number; // 642 eligible rows (416 tokenized + 226 ranked)
+  baseRate: number; // tokenization rate on the eligible rows
+  keptGroups: string[];
+  test1LogLoss: number;
+  test2LogLoss: number;
+  headlineTest1LogLoss: number;
+  headlineTest2LogLoss: number;
+  spearmanRho: number;
+  top15Overlap: number;
+  top50Overlap: number;
+  largestMoves: { slug: string; name: string; fromRank: number; toRank: number; fromEv: number; toEv: number }[];
+}
+
+/** Rank-stability / sensitivity report (v8 Robustness section). */
+export interface RobustnessReport {
+  refit642: Refit642Detail;
+  perturbations: SensitivityRow[];
+  /** Skip rows whose break-even falls to ≤ $25,000 when V_hat is multiplied by the Duan factor. */
+  duanFlipCount: number;
+  /** The break-even threshold a Skip row must sit under to flip under Duan: $25,000 × Duan factor. */
+  duanSkipThreshold: number;
+  /** Hazard monotonicity on the ranked board: F(t+365) − F(t) over all ranked rows. */
+  hazardMonotonicity: { minDeltaF: number; nonPositiveCount: number; rowsChecked: number };
 }
 
 const DAY_MS = 86_400_000;
@@ -965,6 +1037,9 @@ export function signedLogChange(change7d: number | null | undefined): number | n
   return Math.sign(bounded) * Math.log1p(Math.abs(bounded) / 100);
 }
 
+/** Empirical-Bayes prior strength m for the category/chain priors (see ebMeans). */
+export const EB_PRIOR_M = 10;
+
 /**
  * Empirical-Bayes shrunk group means for a target: (n_c * mean_c + m * global)
  * / (n_c + m), m = 10. Groups absent from training fall back to the global mean.
@@ -972,7 +1047,7 @@ export function signedLogChange(change7d: number | null | undefined): number | n
 export function ebMeans(
   keys: (string | null)[],
   targets: number[],
-  m = 10,
+  m = EB_PRIOR_M,
 ): { prior: Map<string, number>; global: number } {
   const global = targets.length === 0 ? 0 : targets.reduce((a, b) => a + b, 0) / targets.length;
   const sums = new Map<string, { sum: number; n: number }>();
@@ -1116,16 +1191,16 @@ export interface Split {
   test: number[];
 }
 
-/** Temporal cohort splits: fit older 65% / test newer 35%, and the reverse. */
-export function temporalSplits<T>(rows: T[], dateOf: (row: T) => number | null): Split[] {
+/** Temporal cohort splits: fit older `cut` / test newer, and the reverse. */
+export function temporalSplits<T>(rows: T[], dateOf: (row: T) => number | null, cut = 0.65): Split[] {
   const dated = rows
     .map((_, i) => i)
     .filter((i) => dateOf(rows[i]) !== null)
     .sort((a, b) => (dateOf(rows[a]) as number) - (dateOf(rows[b]) as number));
   if (dated.length < 10) return [];
-  const cut = Math.floor(dated.length * 0.65);
-  const older = dated.slice(0, cut);
-  const newer = dated.slice(cut);
+  const cutIdx = Math.floor(dated.length * cut);
+  const older = dated.slice(0, cutIdx);
+  const newer = dated.slice(cutIdx);
   return [
     { train: older, test: newer },
     { train: newer, test: older },
@@ -1174,10 +1249,16 @@ const brier = (actual: number[], predicted: number[]): number => {
  * tests. Returns NaN for a test that cannot run (too few rows), so the
  * caller can treat it as "no evidence" rather than a pass.
  */
+export interface GateOptions {
+  /** Temporal-cohort split quantile (default 0.65): the older share that forms the first training cohort. */
+  temporalCut?: number;
+}
+
 export function valuationCv(
   rows: Protocol[],
   asOf: string,
   groups: FeatureGroup[],
+  opts: GateOptions = {},
 ): { test1: number; test2: number } {
   const y = rows.map((p) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd)));
   const targetOf = (p: Protocol) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd));
@@ -1221,7 +1302,7 @@ export function valuationCv(
   // section header: no grouped holdout — it would mechanically kill
   // category and chain features).
   const t2parts: { actual: number[]; predicted: number[] }[] = [];
-  for (const split of temporalSplits(rows, dateOf)) t2parts.push(fitPredict(split.train, split.test));
+  for (const split of temporalSplits(rows, dateOf, opts.temporalCut ?? 0.65)) t2parts.push(fitPredict(split.train, split.test));
   const t2 = t2parts.filter((r) => r.actual.length > 0);
   const test2 = t2.length === 0 ? Number.NaN : rmse(t2.flatMap((r) => r.actual), t2.flatMap((r) => r.predicted));
   return { test1, test2 };
@@ -1232,6 +1313,7 @@ export function oddsCv(
   rows: Protocol[],
   asOf: string,
   groups: FeatureGroup[],
+  opts: GateOptions = {},
 ): { test1LogLoss: number; test1Brier: number; test2LogLoss: number; test2Brier: number } {
   const y = rows.map((p) => (recordsToken(p) ? 1 : 0));
   const targetOf = (p: Protocol) => (recordsToken(p) ? 1 : 0);
@@ -1271,7 +1353,7 @@ export function oddsCv(
   // section header: no grouped holdout — it would mechanically kill
   // category and chain features).
   const test2parts: { actual: number[]; predicted: number[] }[] = [];
-  for (const split of temporalSplits(rows, dateOf)) test2parts.push(fitPredict(split.train, split.test));
+  for (const split of temporalSplits(rows, dateOf, opts.temporalCut ?? 0.65)) test2parts.push(fitPredict(split.train, split.test));
   const t2 = test2parts.filter((r) => r.actual.length > 0);
   const flat = (parts: { actual: number[]; predicted: number[] }[]) => ({
     actual: parts.flatMap((r) => r.actual),
@@ -1311,12 +1393,13 @@ export function cureCalibration(
   rows: Protocol[],
   asOf: string,
   groups: FeatureGroup[],
+  opts: GateOptions = {},
 ): CureCalibration | null {
   const dateOf = (p: Protocol) => {
     const d = ageDays(asOf, p.listed_at);
     return d === null ? null : Date.parse(asOf) - d * DAY_MS;
   };
-  const splits = temporalSplits(rows, dateOf);
+  const splits = temporalSplits(rows, dateOf, opts.temporalCut ?? 0.65);
   if (splits.length === 0) return null;
   const targetOf = (p: Protocol) => (recordsToken(p) ? 1 : 0);
   const chainKeysOf = (p: Protocol) => p.chains;
@@ -1382,7 +1465,7 @@ export interface ValuationModel {
   audit: ValuationAudit;
 }
 
-export function gateValuation(rows: Protocol[], asOf: string): ValuationModel {
+export function gateValuation(rows: Protocol[], asOf: string, opts: GateOptions = {}): ValuationModel {
   const n = rows.length;
   const y = rows.map((p) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd)));
   const yMean = n === 0 ? 0 : y.reduce((a, b) => a + b, 0) / n;
@@ -1408,6 +1491,10 @@ export function gateValuation(rows: Protocol[], asOf: string): ValuationModel {
       test2Baseline: Number.NaN,
       reason,
     })),
+    oofMedianResidual: Number.NaN,
+    pi80Coverage: Number.NaN,
+    impliedR2: Number.NaN,
+    categoryResiduals: [],
   });
   if (n < 10) {
     // Too little training data for a fitted model: intercept-only, every
@@ -1424,7 +1511,7 @@ export function gateValuation(rows: Protocol[], asOf: string): ValuationModel {
       audit: emptyAudit('rejected: fewer than 10 tokenized peers with mcap_usd > 0 to fit on'),
     };
   }
-  const baseline = valuationCv(rows, asOf, []);
+  const baseline = valuationCv(rows, asOf, [], opts);
   // Memoize CV evaluations by group set: the audit loop re-asks for the
   // same sets the forward selection already scored.
   const cvCache = new Map<string, { test1: number; test2: number }>();
@@ -1432,7 +1519,7 @@ export function gateValuation(rows: Protocol[], asOf: string): ValuationModel {
     const key = [...groups].sort().join(',');
     const hit = cvCache.get(key);
     if (hit !== undefined) return hit;
-    const scores = valuationCv(rows, asOf, groups);
+    const scores = valuationCv(rows, asOf, groups, opts);
     cvCache.set(key, scores);
     return scores;
   };
@@ -1508,17 +1595,61 @@ export function gateValuation(rows: Protocol[], asOf: string): ValuationModel {
     chunk.forEach((idx, k) => buckets[(Math.floor(start / block) + k) % 5].push(idx));
   }
   const oofResiduals: number[] = [];
+  const oofPred: number[] = new Array<number>(n).fill(Number.NaN);
   buckets.forEach((test, f) => {
     const trainIdx = buckets.flatMap((b, i) => (i === f ? [] : b));
     if (test.length === 0 || trainIdx.length === 0) return;
     const trainCtx = buildFoldContext(trainIdx.map((i) => rows[i]), asOf, (p) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd)), (p) => p.chains);
     const foldFit = fitRidge(trainIdx.map((i) => designRow(rows[i], current, trainCtx)), trainIdx.map((i) => y[i]));
-    for (const i of test) oofResiduals.push(y[i] - predictRidge(foldFit, designRow(rows[i], current, trainCtx)));
+    for (const i of test) {
+      const pred = predictRidge(foldFit, designRow(rows[i], current, trainCtx));
+      oofPred[i] = pred;
+      oofResiduals.push(y[i] - pred);
+    }
   });
   const smearing = oofResiduals.length === 0 ? 1 : oofResiduals.reduce((s, r) => s + Math.exp(r), 0) / oofResiduals.length;
   const sortedRes = [...oofResiduals].sort((a, b) => a - b);
   const pi80Lo = sortedRes.length === 0 ? 0 : quantile(sortedRes, 0.1);
   const pi80Hi = sortedRes.length === 0 ? 0 : quantile(sortedRes, 0.9);
+  // Out-of-fold diagnostics for the Calibration section: the median
+  // residual (is exp(y_hat) really the conditional median?), the
+  // empirical 80% PI coverage, the out-of-sample R², and the
+  // per-category residual table (top 8 categories by peer count).
+  const oofMedianResidual = sortedRes.length === 0 ? Number.NaN : quantile(sortedRes, 0.5);
+  const pi80Coverage =
+    oofResiduals.length === 0
+      ? Number.NaN
+      : oofResiduals.filter((r) => r >= pi80Lo && r <= pi80Hi).length / oofResiduals.length;
+  const impliedR2 =
+    Number.isFinite(currentScores.test1) && Number.isFinite(baseline.test1) && baseline.test1 > 0
+      ? 1 - (currentScores.test1 * currentScores.test1) / (baseline.test1 * baseline.test1)
+      : Number.NaN;
+  const categoryResiduals: CategoryResidual[] = (() => {
+    const byCat = new Map<string, number[]>();
+    rows.forEach((p, i) => {
+      if (!Number.isFinite(oofPred[i])) return;
+      const key = p.category ?? 'Unclassified';
+      const slot = byCat.get(key) ?? [];
+      slot.push(i);
+      byCat.set(key, slot);
+    });
+    return [...byCat.entries()]
+      .map(([category, idxs]) => {
+        const observed = idxs.map((i) => Math.exp(y[i])).sort((a, b) => a - b);
+        const predicted = idxs.map((i) => Math.exp(oofPred[i])).sort((a, b) => a - b);
+        const residuals = idxs.map((i) => y[i] - oofPred[i]);
+        return {
+          category,
+          n: idxs.length,
+          medianObservedMcapTvl: quantile(observed, 0.5),
+          medianPredictedMcapTvl: quantile(predicted, 0.5),
+          oofBias: residuals.reduce((a, b) => a + b, 0) / residuals.length,
+          pi80Coverage: residuals.filter((r) => r >= pi80Lo && r <= pi80Hi).length / residuals.length,
+        };
+      })
+      .sort((a, b) => b.n - a.n || (a.category < b.category ? -1 : 1))
+      .slice(0, 8);
+  })();
   // NOTE on the point estimate: the design spec allows the median
   // exp(y_hat) or Duan smearing. With out-of-fold residual RMSE above 2
   // log points the Duan factor is ~12x — the right tail of the residual
@@ -1557,6 +1688,10 @@ export function gateValuation(rows: Protocol[], asOf: string): ValuationModel {
       baselineTest2Rmse: baseline.test2,
       coefficients,
       terms: termAudits,
+      oofMedianResidual,
+      pi80Coverage,
+      impliedR2,
+      categoryResiduals,
     },
   };
 }
@@ -1573,7 +1708,7 @@ export interface OddsModel {
   audit: OddsAudit;
 }
 
-export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
+export function gateOdds(rows: Protocol[], asOf: string, opts: GateOptions = {}): OddsModel {
   const n = rows.length;
   const y = rows.map((p) => (recordsToken(p) ? 1 : 0));
   const baseRate = n === 0 ? 0.5 : y.reduce((a, b) => a + b, 0) / n;
@@ -1594,6 +1729,9 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
     ece: Number.NaN,
     hazardUsed: false,
     ageSlope: null,
+    intercept: Math.log(clamp(baseRate, 0.01, 0.99) / (1 - clamp(baseRate, 0.01, 0.99))),
+    ageBetas: null,
+    ebPriorM: EB_PRIOR_M,
     curePlateau: plateau.plateau,
     curePlateauN: plateau.nOld,
     curePlateauTokenized: plateau.tokenizedOld,
@@ -1626,13 +1764,13 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
       audit: emptyAudit('rejected: fewer than 20 protocols or a single class to fit on'),
     };
   }
-  const baseline = oddsCv(rows, asOf, []);
+  const baseline = oddsCv(rows, asOf, [], opts);
   const cvCache = new Map<string, { test1LogLoss: number; test1Brier: number; test2LogLoss: number; test2Brier: number }>();
   const cv = (groups: FeatureGroup[]) => {
     const key = [...groups].sort().join(',');
     const hit = cvCache.get(key);
     if (hit !== undefined) return hit;
-    const scores = oddsCv(rows, asOf, groups);
+    const scores = oddsCv(rows, asOf, groups, opts);
     cvCache.set(key, scores);
     return scores;
   };
@@ -1705,7 +1843,7 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
   const ctx = buildFoldContext(rows, asOf, (p) => (recordsToken(p) ? 1 : 0), (p) => p.chains);
   const fit = fitLogistic(rows.map((p) => designRow(p, current, ctx)), y);
   // Cure calibration on the temporal holdout, with the gated term set.
-  const calibration = cureCalibration(rows, asOf, current);
+  const calibration = cureCalibration(rows, asOf, current, opts);
   // Out-of-fold predictions for the calibration check (ECE, 10 bins).
   const rng = mulberry32(SNAPSHOT_SEED);
   const strata: number[][] = [[], []];
@@ -1744,6 +1882,7 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
   // ln(age) column (the first column of the age group), rescaled to raw
   // log-age units so its sign is what matters, not its scale.
   let ageSlope: number | null = null;
+  let ageBetas: { lnAge: number; lnAgeSq: number; missingAge: number } | null = null;
   if (current.includes('age')) {
     // Offset of the ln(age) column: first column of the age group in
     // FEATURE_GROUPS order, matching the fitted beta layout.
@@ -1754,6 +1893,10 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
     }
     const ageStd = fit.std[offset] || 1;
     ageSlope = fit.beta[offset] / ageStd;
+    // The three standardized betas of the age group separately (v8):
+    // ln(age), ln(age)² (recentered), and the missing-age flag — not a
+    // summed group coefficient, so P(launch) can be hand-checked.
+    ageBetas = { lnAge: fit.beta[offset], lnAgeSq: fit.beta[offset + 1], missingAge: fit.beta[offset + 2] };
   }
   const hazardUsed = ageSlope !== null && ageSlope > 0;
   const coefficients = FEATURE_GROUPS.filter((g) => current.includes(g)).map((group) => {
@@ -1789,6 +1932,9 @@ export function gateOdds(rows: Protocol[], asOf: string): OddsModel {
       ece,
       hazardUsed,
       ageSlope,
+      intercept: fit.intercept,
+      ageBetas,
+      ebPriorM: EB_PRIOR_M,
       curePlateau: plateau.plateau,
       curePlateauN: plateau.nOld,
       curePlateauTokenized: plateau.tokenizedOld,
@@ -1853,6 +1999,23 @@ export function termContributions(
  * (fT = fT365 = 1.0) the ratio is 0/0, and conditionalHazard returns 0
  * instead of NaN (the caller clamps to the 0.01 floor).
  */
+/**
+ * F(t | X): the fitted logistic curve for one protocol evaluated at a
+ * given age in days, every other feature held at the protocol's values.
+ * The quadratic recenters on the same fold context because the stand-in
+ * protocol's listed date implies exactly the requested age. Exported so
+ * the hazard-monotonicity check can reuse the exact scoring path.
+ */
+export function logisticFAtAge(p: Protocol, odds: OddsModel, asOf: string, ageDaysValue: number): number {
+  // A malformed or non-positive age must never reach the Date
+  // constructor (new Date(NaN) throws a RangeError on toISOString).
+  const safeAge = Number.isFinite(ageDaysValue) && ageDaysValue > 0 ? ageDaysValue : 1;
+  const asOfMs = Date.parse(`${asOf}T00:00:00Z`);
+  const listedMs = asOfMs - safeAge * DAY_MS;
+  const standin: Protocol = { ...p, listed_at: new Date(listedMs).toISOString().slice(0, 10) };
+  return predictLogistic(odds.fit, designRow(standin, odds.groups, odds.ctx));
+}
+
 export function scoreProtocol(
   p: Protocol,
   valuation: ValuationModel,
@@ -1876,21 +2039,8 @@ export function scoreProtocol(
     const ageForHazard = days === null ? Math.max(1, odds.ctx.ageFloorDays) : Math.max(1, days);
     // F(t | X) and F(t+365 | X): the same logistic curve, evaluated at two
     // ages with every other feature held at this protocol's values.
-    const rowAt = (ageDaysValue: number): number[] => {
-      // A malformed or non-positive age must never reach the Date
-      // constructor (new Date(NaN) throws a RangeError on toISOString).
-      const safeAge = Number.isFinite(ageDaysValue) && ageDaysValue > 0 ? ageDaysValue : 1;
-      const standin: Protocol = { ...p, listed_at: p.listed_at };
-      // Rebuild the age columns by hand so the quadratic recenters on the
-      // same fold context: temporarily featurize a protocol whose listed
-      // date implies exactly safeAge days.
-      const asOfMs = Date.parse(`${asOf}T00:00:00Z`);
-      const listedMs = asOfMs - safeAge * DAY_MS;
-      standin.listed_at = new Date(listedMs).toISOString().slice(0, 10);
-      return designRow(standin, odds.groups, odds.ctx);
-    };
-    const fT = predictLogistic(odds.fit, rowAt(ageForHazard));
-    const fT365 = predictLogistic(odds.fit, rowAt(ageForHazard + 365));
+    const fT = logisticFAtAge(p, odds, asOf, ageForHazard);
+    const fT365 = logisticFAtAge(p, odds, asOf, ageForHazard + 365);
     // Headline: the UNCURED hazard (plateau c = 1). The cured hazard is
     // a sensitivity only — the cure scales an already-fitted curve
     // rather than refitting it, so it double-counts the never-launchers
@@ -1967,21 +2117,42 @@ export interface FarmNumbers {
   breakEven: number; // capital at which a year of expected yield covers a year of gas
   lowEfficiency: boolean;
   capitalBand: string;
+  setupMin: number; // one-off setup minutes, from the row's category archetype playbook
+  maintMin: number; // weekly maintenance minutes, from the same playbook
+  annualHours: number; // setupMin / 60 + 52 x maintMin / 60
+  netPerHr10k: number; // (10,000 x mid yield - annual gas) / annual hours
+  netPerHr25k: number; // (25,000 x mid yield - annual gas) / annual hours
 }
 
-export function farmNumbers(p: Protocol, s: ScoredProtocol): FarmNumbers {
+/** Sensitivity knobs for the farm economics (defaults reproduce the headline numbers). */
+export interface FarmOptions {
+  /** Multiply every gas tier by this (robustness: gas tiers x0.5 / x2). */
+  gasMultiplier?: number;
+  /** User-allocation share whose yield the break-even uses (headline: the 7.5% midpoint of the 5-10% range). */
+  allocationMid?: number;
+}
+
+export function farmNumbers(p: Protocol, s: ScoredProtocol, opts: FarmOptions = {}): FarmNumbers {
   const chain = homeChain(p);
-  const gasTx = gasPerTx(chain);
+  const gasTx = gasPerTx(chain) * (opts.gasMultiplier ?? 1);
   const annualGas = 27 * gasTx; // 3 setup tx + 2 tx a month for a year
   const poolLo = 0.05 * s.vHat;
   const poolHi = 0.1 * s.vHat;
   const yieldLoBps = (s.pLaunch * poolLo) / Math.max(1, p.tvl_usd) * 10_000;
   const yieldHiBps = (s.pLaunch * poolHi) / Math.max(1, p.tvl_usd) * 10_000;
-  const yieldMid = (yieldLoBps + yieldHiBps) / 2 / 10_000; // expected $ per $1 of capital per year
+  const allocationMid = opts.allocationMid ?? 0.075;
+  const yieldMid = (s.pLaunch * allocationMid * s.vHat) / Math.max(1, p.tvl_usd); // expected $ per $1 of capital per year
   const breakEven = yieldMid > 0 ? annualGas / yieldMid : Number.POSITIVE_INFINITY;
   const lowEfficiency = !Number.isFinite(breakEven) || breakEven > 25_000;
   const capitalBand =
     breakEven <= 1_000 ? '$500-$1,000' : breakEven <= 5_000 ? '$1,000-$5,000' : breakEven <= 25_000 ? '$5,000-$25,000' : 'over $25,000 (whale-scale only)';
+  // Operator time comes from the same category playbook farmPlan uses,
+  // so the dashboard, the README worked examples and these numbers agree.
+  const book = PLAYBOOKS[archetypeFor(p.category)];
+  const setupMin = book.setupMin;
+  const maintMin = book.maintMin;
+  const annualHours = setupMin / 60 + (52 * maintMin) / 60;
+  const netPerHr = (capital: number): number => (capital * yieldMid - annualGas) / annualHours;
   return {
     pLaunch: s.pLaunch,
     vHat: s.vHat,
@@ -1996,6 +2167,11 @@ export function farmNumbers(p: Protocol, s: ScoredProtocol): FarmNumbers {
     breakEven,
     lowEfficiency,
     capitalBand,
+    setupMin,
+    maintMin,
+    annualHours,
+    netPerHr10k: netPerHr(10_000),
+    netPerHr25k: netPerHr(25_000),
   };
 }
 
@@ -2290,7 +2466,7 @@ export function farmPlan(p: Protocol, s: ScoredProtocol): string[] {
   const book = PLAYBOOKS[arch];
   const verdict = nums.lowEfficiency
     ? `Low Capital Efficiency / Skip for Small Size — break-even capital is about ${usd(nums.breakEven)}, so a small farm expects less than its gas costs`
-    : `worth farming at small size — break-even capital is about ${usd(nums.breakEven)}`;
+    : `clears gas below $25k — break-even capital is about ${usd(nums.breakEven)}`;
   // Scale branches: chain count and TVL maturity change the sizing, so
   // the scale step says something different for a 1-chain early pool
   // than for a 40-chain mega-TVL one.
@@ -2500,6 +2676,9 @@ export function buildBoard(snapshot: Snapshot, valuation: ValuationModel, odds: 
       farmer_yield_bps: yieldBps,
       break_even_capital_usd: Number.isFinite(nums.breakEven) ? Math.round(nums.breakEven) : -1,
       low_capital_efficiency: nums.lowEfficiency,
+      net_usd_per_hr_10k: nums.netPerHr10k,
+      net_usd_per_hr_25k: nums.netPerHr25k,
+      annual_hours: nums.annualHours,
       valuationTerms: s.valuationTerms,
       oddsTerms: s.oddsTerms,
       peers: peerComparables(p, tokenized),
@@ -2507,6 +2686,324 @@ export function buildBoard(snapshot: Snapshot, valuation: ValuationModel, odds: 
     });
   });
   return rows;
+}
+
+// ---------------------------------------------------------------------------
+// Robustness (v8): how much does the board move when the fitted choices
+// move? Every perturbation below rescores the same 226 ranked rows and is
+// compared against the headline board by Spearman rank correlation and
+// top-15 / top-50 overlap. The headline fit never changes: these are
+// sensitivities, not alternative headlines. The refit-on-642 sensitivity
+// is the one the v7.3 QA rounds asked for — Target 2 refit on the 642
+// eligible rows (416 tokenized + 226 ranked) instead of all 758, so the
+// 116 set-aside rows stop pulling the fitted tokenization rates down.
+// The 18 inherited-token children are excluded from that refit (under
+// the inheritance rule they carry has_token = 1, so coding them 0 would
+// be label corruption); the 98 structural rows are dropped outright.
+// ---------------------------------------------------------------------------
+
+/** Spearman rank correlation between two rank maps over the same slugs. */
+export function spearmanRho(a: Map<string, number>, b: Map<string, number>): number {
+  const slugs = [...a.keys()];
+  const n = slugs.length;
+  if (n < 2) return Number.NaN;
+  let sumSq = 0;
+  for (const slug of slugs) {
+    const d = (a.get(slug) as number) - (b.get(slug) as number);
+    sumSq += d * d;
+  }
+  return 1 - (6 * sumSq) / (n * (n * n - 1));
+}
+
+interface ScoredBoard {
+  rankBySlug: Map<string, number>;
+  evBySlug: Map<string, number>;
+  farmBySlug: Map<string, boolean>;
+  medianEv: number;
+  farmCount: number;
+}
+
+/** Rescore the ranked field with a pair of fitted models and rank it the way buildBoard does. */
+function scoreFieldBoard(
+  field: Protocol[],
+  valuation: ValuationModel,
+  odds: OddsModel,
+  asOf: string,
+  opts: { useCured?: boolean; duanMultiplier?: number; farmOpts?: FarmOptions } = {},
+): ScoredBoard {
+  const scored = field.map((p) => {
+    const s = scoreProtocol(p, valuation, odds, asOf);
+    const ev = opts.useCured ? s.pLaunchCured * s.vHat : s.pLaunch * s.vHat * (opts.duanMultiplier ?? 1);
+    const scaled: ScoredProtocol = {
+      ...s,
+      vHat: s.vHat * (opts.duanMultiplier ?? 1),
+      vLo: s.vLo * (opts.duanMultiplier ?? 1),
+      vHi: s.vHi * (opts.duanMultiplier ?? 1),
+      ev,
+    };
+    const nums = farmNumbers(p, scaled, opts.farmOpts);
+    return { p, ev, farm: !nums.lowEfficiency };
+  });
+  scored.sort(
+    (a, b) =>
+      b.ev - a.ev ||
+      b.p.tvl_usd - a.p.tvl_usd ||
+      (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0),
+  );
+  const rankBySlug = new Map<string, number>();
+  const evBySlug = new Map<string, number>();
+  const farmBySlug = new Map<string, boolean>();
+  scored.forEach((row, i) => {
+    rankBySlug.set(row.p.slug, i + 1);
+    evBySlug.set(row.p.slug, row.ev);
+    farmBySlug.set(row.p.slug, row.farm);
+  });
+  const evs = scored.map((r) => r.ev).sort((a, b) => a - b);
+  return {
+    rankBySlug,
+    evBySlug,
+    farmBySlug,
+    medianEv: evs.length === 0 ? 0 : quantile(evs, 0.5),
+    farmCount: scored.filter((r) => r.farm).length,
+  };
+}
+
+function sensitivityRow(
+  perturbation: string,
+  headline: ScoredBoard,
+  perturbed: ScoredBoard,
+  note: string,
+): SensitivityRow {
+  const top15 = (board: ScoredBoard): Set<string> =>
+    new Set([...board.rankBySlug.entries()].filter(([, r]) => r <= 15).map(([s]) => s));
+  const top50 = (board: ScoredBoard): Set<string> =>
+    new Set([...board.rankBySlug.entries()].filter(([, r]) => r <= 50).map(([s]) => s));
+  const overlap = (a: Set<string>, b: Set<string>): number => [...a].filter((s) => b.has(s)).length;
+  return {
+    perturbation,
+    spearmanRho: spearmanRho(headline.rankBySlug, perturbed.rankBySlug),
+    top15Overlap: overlap(top15(headline), top15(perturbed)),
+    top50Overlap: overlap(top50(headline), top50(perturbed)),
+    medianEvUsd: perturbed.medianEv,
+    farmCount: perturbed.farmCount,
+    note,
+  };
+}
+
+/** Refit both models with a different L2 penalty, keeping the headline's gated term sets. */
+function refitWithLambda(
+  snapshot: Snapshot,
+  valuation: ValuationModel,
+  odds: OddsModel,
+  lambda: number,
+): { valuation: ValuationModel; odds: OddsModel } {
+  const asOf = snapshot.as_of;
+  const valTrain = snapshot.protocols.filter((p) => recordsToken(p) && p.mcap_usd !== null && p.mcap_usd > 0);
+  const valTarget = (p: Protocol) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd));
+  const valCtx = buildFoldContext(valTrain, asOf, valTarget, (p) => p.chains);
+  const valFit = fitRidge(
+    valTrain.map((p) => designRow(p, valuation.groups, valCtx)),
+    valTrain.map(valTarget),
+    lambda,
+  );
+  const oddsTarget = (p: Protocol) => (recordsToken(p) ? 1 : 0);
+  const oddsCtx = buildFoldContext(snapshot.protocols, asOf, oddsTarget, (p) => p.chains);
+  const oddsFit = fitLogistic(
+    snapshot.protocols.map((p) => designRow(p, odds.groups, oddsCtx)),
+    snapshot.protocols.map(oddsTarget),
+    lambda,
+  );
+  return {
+    valuation: { ...valuation, ctx: valCtx, fit: valFit },
+    odds: { ...odds, ctx: oddsCtx, fit: oddsFit },
+  };
+}
+
+export function computeRobustness(
+  snapshot: Snapshot,
+  radar: Radar,
+  valuation: ValuationModel,
+  odds: OddsModel,
+): RobustnessReport {
+  const asOf = snapshot.as_of;
+  // The ranked field: the same recordsNoToken set minus the two audited
+  // set-asides buildBoard ranks.
+  const inheritedSlugs = new Set(inheritedTokenRows(snapshot).map((r) => r.slug));
+  const structuralSlugs = new Set(structuralBucketRows(snapshot, inheritedSlugs).map((r) => r.slug));
+  const field = snapshot.protocols.filter(
+    (p) => recordsNoToken(p) && !inheritedSlugs.has(p.slug) && !structuralSlugs.has(p.slug),
+  );
+  const bySlug = new Map(snapshot.protocols.map((p) => [p.slug, p]));
+  const headline: ScoredBoard = {
+    rankBySlug: new Map(radar.rows.map((r) => [r.slug, r.rank])),
+    evBySlug: new Map(radar.rows.map((r) => [r.slug, r.implied_value_usd])),
+    farmBySlug: new Map(radar.rows.map((r) => [r.slug, !r.low_capital_efficiency])),
+    medianEv: (() => {
+      const evs = radar.rows.map((r) => r.implied_value_usd).sort((a, b) => a - b);
+      return quantile(evs, 0.5);
+    })(),
+    farmCount: radar.rows.filter((r) => !r.low_capital_efficiency).length,
+  };
+
+  // --- (1) Target 2 refit on the 642 eligible rows ---
+  const eligible = snapshot.protocols.filter((p) => recordsToken(p) || field.some((q) => q.slug === p.slug));
+  const refitOdds = gateOdds(eligible, asOf);
+  const refitBoard = scoreFieldBoard(field, valuation, refitOdds, asOf);
+  const moves = [...refitBoard.rankBySlug.entries()]
+    .map(([slug, toRank]) => {
+      const fromRank = headline.rankBySlug.get(slug) as number;
+      const p = bySlug.get(slug) as Protocol;
+      return {
+        slug,
+        name: p.name,
+        fromRank,
+        toRank,
+        fromEv: headline.evBySlug.get(slug) as number,
+        toEv: refitBoard.evBySlug.get(slug) as number,
+        delta: Math.abs(toRank - fromRank),
+      };
+    })
+    .sort((a, b) => b.delta - a.delta || a.fromRank - b.fromRank)
+    .slice(0, 5)
+    .map(({ slug, name, fromRank, toRank, fromEv, toEv }) => ({ slug, name, fromRank, toRank, fromEv, toEv }));
+  const refit642: Refit642Detail = {
+    nTrain: eligible.length,
+    baseRate: refitOdds.audit.baseRate,
+    keptGroups: [...refitOdds.groups],
+    test1LogLoss: refitOdds.audit.test1LogLoss,
+    test2LogLoss: refitOdds.audit.test2LogLoss,
+    headlineTest1LogLoss: odds.audit.test1LogLoss,
+    headlineTest2LogLoss: odds.audit.test2LogLoss,
+    spearmanRho: spearmanRho(headline.rankBySlug, refitBoard.rankBySlug),
+    top15Overlap: [...headline.rankBySlug.entries()].filter(([, r]) => r <= 15).filter(([s]) => (refitBoard.rankBySlug.get(s) as number) <= 15).length,
+    top50Overlap: [...headline.rankBySlug.entries()].filter(([, r]) => r <= 50).filter(([s]) => (refitBoard.rankBySlug.get(s) as number) <= 50).length,
+    largestMoves: moves,
+  };
+
+  // --- (2) one perturbation per row ---
+  const perturbations: SensitivityRow[] = [];
+  perturbations.push(
+    sensitivityRow(
+      'Target 2 refit on 642 eligible rows (416 tokenized + 226 ranked)',
+      headline,
+      refitBoard,
+      `Eligible-only Target 2 keeps [${refitOdds.groups.join(', ')}]; base rate ${(refitOdds.audit.baseRate * 100).toFixed(1)}% vs ${(odds.audit.baseRate * 100).toFixed(1)}% headline. The 18 inherited-token children are excluded (they carry has_token = 1 under the inheritance rule); the 98 structural rows are dropped.`,
+    ),
+  );
+  for (const lambda of [0.25, 4.0]) {
+    const refit = refitWithLambda(snapshot, valuation, odds, lambda);
+    perturbations.push(
+      sensitivityRow(
+        `Ridge/logistic λ = ${lambda} (headline λ = 1.0)`,
+        headline,
+        scoreFieldBoard(field, refit.valuation, refit.odds, asOf),
+        'Same gated term sets, only the L2 penalty changes.',
+      ),
+    );
+  }
+  for (const cut of [0.5, 0.75]) {
+    const valTrain = snapshot.protocols.filter((p) => recordsToken(p) && p.mcap_usd !== null && p.mcap_usd > 0);
+    const valCut = gateValuation(valTrain, asOf, { temporalCut: cut });
+    const oddsCut = gateOdds(snapshot.protocols, asOf, { temporalCut: cut });
+    perturbations.push(
+      sensitivityRow(
+        `Temporal gate split at the ${Math.round(cut * 100)}th percentile (headline 65th)`,
+        headline,
+        scoreFieldBoard(field, valCut, oddsCut, asOf),
+        `Re-gated at the ${Math.round(cut * 100)}th percentile: valuation keeps [${valCut.groups.join(', ')}], odds keeps [${oddsCut.groups.join(', ')}].`,
+      ),
+    );
+  }
+  perturbations.push(
+    sensitivityRow(
+      'Cured hazard (c = 0.791) instead of uncured',
+      headline,
+      scoreFieldBoard(field, valuation, odds, asOf, { useCured: true }),
+      'Same fits; only the headline hazard switches from uncured to the cure/plateau sensitivity.',
+    ),
+  );
+  // Momentum dropped: refit the odds model without the 7-day momentum group.
+  if (odds.groups.includes('chg')) {
+    const groups = odds.groups.filter((g) => g !== 'chg');
+    const oddsTarget = (p: Protocol) => (recordsToken(p) ? 1 : 0);
+    const ctx = buildFoldContext(snapshot.protocols, asOf, oddsTarget, (p) => p.chains);
+    const fit = fitLogistic(
+      snapshot.protocols.map((p) => designRow(p, groups, ctx)),
+      snapshot.protocols.map(oddsTarget),
+    );
+    perturbations.push(
+      sensitivityRow(
+        '7-day TVL momentum dropped from Target 2',
+        headline,
+        scoreFieldBoard(field, valuation, { ...odds, groups, ctx, fit }, asOf),
+        'Momentum passes Test 1 by 0.001, so its contribution is re-checked without it.',
+      ),
+    );
+  }
+  for (const mult of [0.5, 2]) {
+    perturbations.push(
+      sensitivityRow(
+        `Gas tiers ×${mult}`,
+        headline,
+        scoreFieldBoard(field, valuation, odds, asOf, { farmOpts: { gasMultiplier: mult } }),
+        'Scores unchanged; only break-even capital and the Farm/Skip split move.',
+      ),
+    );
+  }
+  for (const alloc of [0.05, 0.1]) {
+    perturbations.push(
+      sensitivityRow(
+        `User allocation ${Math.round(alloc * 100)}% (headline 7.5% midpoint)`,
+        headline,
+        scoreFieldBoard(field, valuation, odds, asOf, { farmOpts: { allocationMid: alloc } }),
+        'Scores unchanged; only break-even capital and the Farm/Skip split move.',
+      ),
+    );
+  }
+  const duan = radar.audit.valuation.duanSmearing;
+  perturbations.push(
+    sensitivityRow(
+      `Duan smearing on (V_hat × ${duan.toFixed(2)})`,
+      headline,
+      scoreFieldBoard(field, valuation, odds, asOf, { duanMultiplier: duan }),
+      `Ranks cannot move (a uniform scale), but break-evens divide by ${duan.toFixed(2)} — see the Duan flip count below. Point estimates would sit above every row's 80% PI upper bound, so Duan stays a diagnostic.`,
+    ),
+  );
+
+  // --- Duan verdict flips + hazard monotonicity ---
+  const duanSkipThreshold = 25_000 * duan;
+  let duanFlipCount = 0;
+  for (const row of radar.rows) {
+    if (row.low_capital_efficiency && row.break_even_capital_usd > 0 && row.break_even_capital_usd <= duanSkipThreshold) {
+      duanFlipCount += 1;
+    }
+  }
+  let minDeltaF = Number.POSITIVE_INFINITY;
+  let nonPositiveCount = 0;
+  let rowsChecked = 0;
+  if (odds.hazardUsed) {
+    for (const p of field) {
+      const days = ageDays(asOf, p.listed_at);
+      const age = days === null ? Math.max(1, odds.ctx.ageFloorDays) : Math.max(1, days);
+      const fT = logisticFAtAge(p, odds, asOf, age);
+      const fT365 = logisticFAtAge(p, odds, asOf, age + 365);
+      const delta = fT365 - fT;
+      if (delta < minDeltaF) minDeltaF = delta;
+      if (!(delta > 0)) nonPositiveCount += 1;
+      rowsChecked += 1;
+    }
+  }
+  return {
+    refit642,
+    perturbations,
+    duanFlipCount,
+    duanSkipThreshold,
+    hazardMonotonicity: {
+      minDeltaF: rowsChecked === 0 ? Number.NaN : minDeltaF,
+      nonPositiveCount,
+      rowsChecked,
+    },
+  };
 }
 
 /** Protocols whose token already trades, set aside: the board's control group. */
@@ -2575,11 +3072,11 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
   }).length;
   let nonFinite = 0;
   for (const row of rows) {
-    for (const v of [row.implied_value_usd, row.p_launch, row.p_launch_cured, row.implied_mcap_usd, row.implied_mcap_lo_usd, row.implied_mcap_hi_usd, row.est_airdrop_pool_usd, row.farmer_yield_bps]) {
+    for (const v of [row.implied_value_usd, row.p_launch, row.p_launch_cured, row.implied_mcap_usd, row.implied_mcap_lo_usd, row.implied_mcap_hi_usd, row.est_airdrop_pool_usd, row.farmer_yield_bps, row.net_usd_per_hr_10k, row.net_usd_per_hr_25k, row.annual_hours]) {
       if (!Number.isFinite(v)) nonFinite++;
     }
   }
-  return {
+  const radar: Radar = {
     as_of: snapshot.as_of,
     source: snapshot.source,
     floor_usd: snapshot.floor_usd,
@@ -2597,6 +3094,7 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
     audit: {
       valuation: valuation.audit,
       odds: odds.audit,
+      robustness: null,
       integrity: {
         snapshotProtocols: snapshot.protocols.length,
         snapshotWatchlist: snapshot.watchlist.length,
@@ -2620,6 +3118,10 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
       },
     },
   };
+  // Robustness runs last: it rescores the ranked field under each
+  // perturbation and compares against this headline board.
+  radar.audit.robustness = computeRobustness(snapshot, radar, valuation, odds);
+  return radar;
 }
 
 /** The dashboard's data file, written beside the page in /output. */
@@ -2655,7 +3157,10 @@ export function boardIssue(rows: RadarRow[], snapshot: Snapshot): string | null 
       !Number.isFinite(row.implied_mcap_lo_usd) ||
       !Number.isFinite(row.implied_mcap_hi_usd) ||
       !Number.isFinite(row.est_airdrop_pool_usd) ||
-      !Number.isFinite(row.farmer_yield_bps)
+      !Number.isFinite(row.farmer_yield_bps) ||
+      !Number.isFinite(row.net_usd_per_hr_10k) ||
+      !Number.isFinite(row.net_usd_per_hr_25k) ||
+      !Number.isFinite(row.annual_hours)
     ) {
       return `non-finite v4 field at ${row.slug}`;
     }

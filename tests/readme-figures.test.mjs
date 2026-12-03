@@ -64,6 +64,10 @@ const STALE_STRINGS = [
   'obvious non-launchers',
   '27/40 watchlist protocols below #50',
   'USDD tops the board only because it is a house-watchlist row',
+  'Worth farming at small size',
+  'honest centre',
+  'recordsNoToken',
+  '758/758 accounted for',
 ];
 
 test('README headline figures match a fresh build of the sealed snapshot', NEEDS_SEALED, () => {
@@ -143,12 +147,113 @@ test('README worked farm examples recompute from the build', NEEDS_SEALED, () =>
   }
 });
 
-test('README title is under the 200-character entry-name limit', () => {
+test('README title is under the 180-character limit and names the v8 claims', () => {
   const readme = readFileSync(join(repoDir, 'README.md'), 'utf8');
   const m = readme.match(/Submission title: \*\*(.+?)\*\*/);
   assert.ok(m, 'README carries the submission title');
-  assert.ok(m[1].length < 200, `submission title is ${m[1].length} characters, under 200`);
+  assert.ok(m[1].length <= 180, `submission title is ${m[1].length} characters, at most 180`);
+  assert.ok(m[1].includes('40/40 watchlist ranked (2 via disclosed exemption)'), 'title names the watchlist coverage');
+  assert.ok(m[1].includes('regression covariates gated on two OOS tests'), 'title names the gating claim');
+  assert.ok(!m[1].includes('758/758'), 'the v8 title drops the 758/758 accounting');
   assert.ok(readme.startsWith('# Mindful Lens — Token Launch Radar (DefiLlama snapshot, 14 Nov 2026)'), 'README H1 is the v7 H1');
+});
+
+test('README v8 figures: Net $/hr, farm counts, reproducibility, calibration and robustness match the build', NEEDS_SEALED, () => {
+  const { radar } = buildOnce();
+  const readme = readFileSync(join(repoDir, 'README.md'), 'utf8');
+  const rows = radar.rows;
+  const money2 = (n) => `$${(n / 1e6).toFixed(2)}M`;
+  const biasFmt = (n) => (n < 0 ? `−${Math.abs(n).toFixed(2)}` : `+${n.toFixed(2)}`);
+
+  // Every top-15 row's Net $/hr ($10k / $25k) is in the README board table.
+  for (const r of rows.slice(0, 15)) {
+    assert.ok(readme.includes(netFmt(r.net_usd_per_hr_10k)), `README states ${r.slug} net/hr at $10k ${netFmt(r.net_usd_per_hr_10k)}`);
+    assert.ok(readme.includes(netFmt(r.net_usd_per_hr_25k)), `README states ${r.slug} net/hr at $25k ${netFmt(r.net_usd_per_hr_25k)}`);
+  }
+
+  // Farm economics: 8 of the 196 Farm rows lose money at $10,000.
+  const farm = rows.filter((r) => !r.low_capital_efficiency);
+  const loseAt10k = farm.filter((r) => r.net_usd_per_hr_10k < 0).length;
+  assert.equal(loseAt10k, 8, '8 Farm rows lose money at $10,000');
+  assert.ok(readme.includes('8 of the 196 rows that clear gas below $25k still lose money at $10,000'), 'README states the 8-of-196 count');
+  assert.ok(readme.includes('Farm* (mechanical; disclosed limitation)'), 'README badges the two disclosed-limitation rows Farm*');
+  assert.ok(readme.includes('Clears gas below $25k'), 'README uses the v8 farm verdict label');
+
+  // Duan flip count from the robustness report.
+  const rb = radar.audit.robustness;
+  assert.equal(rb.duanFlipCount, 26, '26 of 30 Skip rows flip under Duan');
+  assert.ok(readme.includes('26 of 30'), 'README states the Duan flip count');
+  assert.ok(readme.includes('26 of the 30 Skip rows'), 'README states the Duan flip count in the robustness section');
+
+  // Target 1 reproducibility: beta −0.925 and intercept −1.496 at 3 decimals, in both places.
+  const minus = (n) => n.toFixed(3).replace('-', '−');
+  const valBeta = radar.audit.valuation.coefficients[0].coefficient;
+  const valIntercept = radar.audit.valuation.intercept;
+  assert.ok(Math.abs(valBeta - -0.925) < 0.001 && Math.abs(valIntercept - -1.496) < 0.001);
+  assert.ok((readme.split(minus(valBeta)).length - 1) >= 2, `README states the valuation beta ${minus(valBeta)} in at least two places`);
+  assert.ok((readme.split(minus(valIntercept)).length - 1) >= 2, `README states the valuation intercept ${minus(valIntercept)} in at least two places`);
+
+  // Target 2 reproducibility: intercept + 3 separate age betas + EB m.
+  const o = radar.audit.odds;
+  assert.ok(readme.includes(`+${o.intercept.toFixed(3)}`), 'README states the odds intercept +0.224');
+  assert.ok(readme.includes(`+${o.ageBetas.lnAge.toFixed(3)}`), 'README states the ln(age) beta +1.107');
+  assert.ok(readme.includes(`+${o.ageBetas.lnAgeSq.toFixed(3)}`), 'README states the ln(age)² beta +0.709');
+  assert.ok(readme.includes(minus(o.ageBetas.missingAge)), 'README states the missing-age beta −0.133');
+  assert.equal(o.ebPriorM, 10);
+  assert.ok(readme.includes('m = 10'), 'README states the EB prior strength m = 10');
+
+  // Target 2 calibration table: all 4 age buckets, observed / uncured / cured.
+  const span = (b) => (b.ageHiDays === null ? `${b.ageLoDays / 365}y+` : `${b.ageLoDays / 365}–${b.ageHiDays / 365}y`);
+  for (const b of o.cureCalibration.buckets) {
+    const row = `| ${span(b)} | ${b.n} | ${pct1(b.observedRate)} | ${pct1(b.meanUncured)} | ${pct1(b.meanCure)} |`;
+    assert.ok(readme.includes(row), `README carries the calibration row ${row}`);
+  }
+  assert.ok(readme.includes(`cured ${o.cureCalibration.maeCure.toFixed(3)} vs uncured ${o.cureCalibration.maeUncured.toFixed(3)}`), 'README states the cure MAE comparison');
+
+  // Target 1 calibration: implied R², OOF median residual, PI coverage, per-category table.
+  const v = radar.audit.valuation;
+  assert.ok(readme.includes(`${(v.impliedR2 * 100).toFixed(1)}%`), `README states the implied R² ${(v.impliedR2 * 100).toFixed(1)}%`);
+  assert.ok(readme.includes(`${(v.pi80Coverage * 100).toFixed(1)}%`), `README states the 80% PI OOF coverage ${(v.pi80Coverage * 100).toFixed(1)}%`);
+  assert.ok(readme.includes(`+${v.oofMedianResidual.toFixed(2)}`), `README states the OOF median residual +${v.oofMedianResidual.toFixed(2)}`);
+  for (const c of v.categoryResiduals) {
+    const row = `| ${c.category} | ${c.n} | ${c.medianObservedMcapTvl.toFixed(3)} | ${c.medianPredictedMcapTvl.toFixed(3)} | ${biasFmt(c.oofBias)} | ${(c.pi80Coverage * 100).toFixed(0)}% |`;
+    assert.ok(readme.includes(row), `README carries the category residual row ${row}`);
+  }
+
+  // Robustness: refit-642 headline numbers and every perturbation row.
+  const refit = rb.refit642;
+  assert.ok(readme.includes(refit.spearmanRho.toFixed(3)), `README states the refit Spearman ρ ${refit.spearmanRho.toFixed(3)}`);
+  assert.ok(readme.includes(`${refit.top15Overlap}/15`), 'README states the refit top-15 overlap 10/15');
+  assert.ok(readme.includes(`${refit.top50Overlap}/50`), 'README states the refit top-50 overlap 44/50');
+  for (const mv of refit.largestMoves) {
+    assert.ok(readme.includes(`${mv.name} #${mv.fromRank} → #${mv.toRank}`), `README states the largest move ${mv.name}`);
+  }
+  for (const p of rb.perturbations) {
+    assert.ok(readme.includes(p.spearmanRho.toFixed(3)), `README states ρ ${p.spearmanRho.toFixed(3)} for ${p.perturbation}`);
+    assert.ok(readme.includes(`${p.top15Overlap}/15`), `README states top-15 overlap for ${p.perturbation}`);
+    assert.ok(readme.includes(`${p.top50Overlap}/50`), `README states top-50 overlap for ${p.perturbation}`);
+    assert.ok(readme.includes(money2(p.medianEvUsd)), `README states median EV ${money2(p.medianEvUsd)} for ${p.perturbation}`);
+  }
+});
+
+test('README carries the v8 summary, Top 5 and why, and the visuals', () => {
+  const readme = readFileSync(join(repoDir, 'README.md'), 'utf8');
+  for (const phrase of [
+    'disclosed blind spot',
+    'two out-of-sample gates',
+    'New in v8',
+    'Valuation is noisy',
+    'All 758 protocols are accounted for',
+  ]) {
+    assert.ok(readme.includes(phrase), `README summary carries: ${phrase}`);
+  }
+  assert.ok(readme.includes('### Top 5 and why'), 'README carries the Top 5 and why block');
+  for (const peer of ['Reservoir Protocol', 'Grove Finance', 'THORChain DEX', 'mETH Protocol', 'Falcon Finance']) {
+    assert.ok(readme.includes(peer), `README Top 5 names peer ${peer}`);
+  }
+  assert.ok(readme.includes('plots/fitted-power-law.svg'), 'README embeds the fitted power-law plot');
+  assert.ok(readme.includes('plots/hazard-by-age.svg'), 'README embeds the hazard-by-age plot');
+  assert.ok(readme.includes('screenshots/1-board.png'), 'README embeds the board screenshot');
 });
 
 test('README contains none of the stale strings the v7 rewrite removed', () => {
