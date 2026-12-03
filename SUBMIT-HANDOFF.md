@@ -1,4 +1,14 @@
-# SUBMIT-HANDOFF — Token Launch Radar v8
+# SUBMIT-HANDOFF — Token Launch Radar v8.1 (QC-cleared, supersedes the v8 handoff below)
+
+- **Code commit to submit:** `8a58904` (v8.1 QC fix round on top of v8 `c6e7513` / handoff `e6b84d1`). Pushed to `muse-kien/token-launch-radar`.
+- **QC:** 5 rounds complete (Carbon full / Opus / Sonnet / Carbon judge-gap / final gate). Final gate verdict **PASS** — R5 ran as substitute Carbon high via agy2 because Opus 429'd on both accounts (acc2 resets ~10/12, acc1 ~7/12) and Carbon 429'd on acc1 (reset ~8/12); see `~/workspace/makefun-work/qc-5round-20261203/token-radar/summary.md`.
+- **Tests:** 96/96 pass (suite includes cross-timezone determinism). Dashboard source 64,318 / 65,536 bytes. Screenshots re-captured from the final tree (no console errors). Credential scan 0 hits.
+- **Title unchanged (177 chars):** "Mindful Lens: regression covariates gated on two OOS tests; robustness & calibration tables; costed farm verdicts on 226 rows; 40/40 watchlist ranked (2 via disclosed exemption)".
+- **Parent action:** local kit check → bundle → submit commit `8a58904`. Slot discipline: this uses 1 slot (4 remain after it), ≤1 resubmit/day, keep ≥1 slot until 13/12, deadline 14/12 10:00Z.
+
+---
+
+# SUBMIT-HANDOFF — Token Launch Radar v8 (superseded by v8.1 above)
 
 - **Code commit:** `c6e7513` (16 files, +1340/−164 vs v7.3 `ae8b872`). Local only — **not pushed**.
 - **Parent commit (v7.3, submitted as `01a237f3`):** `ae8b872`.
