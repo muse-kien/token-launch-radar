@@ -147,15 +147,59 @@ test('README worked farm examples recompute from the build', NEEDS_SEALED, () =>
   }
 });
 
-test('README title is under the 180-character limit and names the v8 claims', () => {
+test('README title is under the 180-character limit and names the v8.2 claims', () => {
   const readme = readFileSync(join(repoDir, 'README.md'), 'utf8');
   const m = readme.match(/Submission title: \*\*(.+?)\*\*/);
   assert.ok(m, 'README carries the submission title');
   assert.ok(m[1].length <= 180, `submission title is ${m[1].length} characters, at most 180`);
+  assert.ok(m[1].includes('Huber size-curve'), 'title names the Huber size-curve');
+  assert.ok(m[1].includes('peer-odds AUC'), 'title names the peer-odds AUC');
+  assert.ok(m[1].includes('bootstrap rank ranges'), 'title names the bootstrap rank ranges');
   assert.ok(m[1].includes('40/40 watchlist ranked (2 via disclosed exemption)'), 'title names the watchlist coverage');
   assert.ok(m[1].includes('regression covariates gated on two OOS tests'), 'title names the gating claim');
-  assert.ok(!m[1].includes('758/758'), 'the v8 title drops the 758/758 accounting');
+  assert.ok(!m[1].includes('758/758'), 'the v8.2 title drops the 758/758 accounting');
   assert.ok(readme.startsWith('# Mindful Lens — Token Launch Radar (DefiLlama snapshot, 14 Nov 2026)'), 'README H1 is the v7 H1');
+});
+
+test('README v8.2 figures: Huber comparison, peer-odds AUC and bootstrap rank ranges match the build', NEEDS_SEALED, () => {
+  const { radar } = buildOnce();
+  const readme = readFileSync(join(repoDir, 'README.md'), 'utf8');
+  const rows = radar.rows;
+  const h = radar.audit.valuation.huber;
+  const o = radar.audit.odds;
+  const boot = radar.audit.bootstrap;
+  const minus = (n) => n.toFixed(3).replace('-', '−');
+
+  // Huber comparison table: beta, raw equation, both gates.
+  assert.ok(readme.includes(minus(h.coefficient)), `README states the Huber β ${minus(h.coefficient)}`);
+  assert.ok(readme.includes(h.rawIntercept.toFixed(3)), `README states the Huber raw intercept ${h.rawIntercept.toFixed(3)}`);
+  assert.ok(readme.includes(`${Math.abs(h.rawSlope).toFixed(3)}·ln(TVL)`), `README states the Huber raw slope ${h.rawSlope.toFixed(3)}`);
+  assert.ok(readme.includes(h.test1Rmse.toFixed(3)), `README states the Huber Test 1 RMSE ${h.test1Rmse.toFixed(3)}`);
+  assert.ok(readme.includes(h.test2Rmse.toFixed(3)), `README states the Huber Test 2 RMSE ${h.test2Rmse.toFixed(3)}`);
+  assert.ok(readme.includes('USDD $60.5M'), 'README states the Huber-implied USDD value');
+  assert.ok(readme.includes('Veda $75.2M'), 'README states the Huber-implied Veda value');
+
+  // AUC table: propensity and hazard-score AUCs on both gates.
+  assert.ok(readme.includes(o.aucTest1.toFixed(3)), `README states the Test 1 propensity AUC ${o.aucTest1.toFixed(3)}`);
+  assert.ok(readme.includes(o.aucTest2.toFixed(3)), `README states the Test 2 propensity AUC ${o.aucTest2.toFixed(3)}`);
+  assert.ok(readme.includes(o.aucHazardTest1.toFixed(3)), `README states the Test 1 hazard-score AUC ${o.aucHazardTest1.toFixed(3)}`);
+  assert.ok(readme.includes(o.aucHazardTest2.toFixed(3)), `README states the Test 2 hazard-score AUC ${o.aucHazardTest2.toFixed(3)}`);
+
+  // Bootstrap: every top-15 row's rank range is in the README board table,
+  // and the summary numbers match the build.
+  for (const r of rows.slice(0, 15)) {
+    assert.ok(readme.includes(`#${r.rankLo}–#${r.rankHi}`), `README states ${r.slug} rank range #${r.rankLo}–#${r.rankHi}`);
+  }
+  assert.ok(readme.includes(`median span ${boot.medianWidth} ranks`), `README states the median bootstrap span ${boot.medianWidth}`);
+  assert.ok(readme.includes(`${boot.top15WithinTop50} of the top 15 stay inside the top 50`), 'README states the top-15 bootstrap stability');
+
+  // The Huber perturbation row is in the README perturbation table (the v8
+  // robustness test iterates every perturbation and checks its figures).
+  const hub = radar.audit.robustness.perturbations.find((p) => p.perturbation.includes('Huber'));
+  assert.ok(hub, 'Huber perturbation present');
+  assert.ok(readme.includes(hub.spearmanRho.toFixed(3)), `README states the Huber ρ ${hub.spearmanRho.toFixed(3)}`);
+  assert.ok(readme.includes(`${hub.top15Overlap}/15`), 'README states the Huber top-15 overlap');
+  assert.ok(readme.includes(`${hub.top50Overlap}/50`), 'README states the Huber top-50 overlap');
 });
 
 test('README v8 figures: Net $/hr, farm counts, reproducibility, calibration and robustness match the build', NEEDS_SEALED, () => {

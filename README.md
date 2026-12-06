@@ -7,13 +7,13 @@
 
 - 226 pre-token protocols ranked by P(launch within 12 months) × peer-implied market cap. #1 USDD ($13.9M) is a disclosed blind spot — a live CDP stablecoin, not a launch candidate; #2 Veda ($11.5M) is the top genuine candidate.
 - Both regressions are fitted on the snapshot alone; every regression covariate is kept only if it passes two out-of-sample gates (stratified 5-fold CV and a temporal cohort holdout).
-- New in v8: Target 2 refit on the 642 eligible rows (Spearman ρ 0.970 vs the headline board, top-15 overlap 10/15), full calibration tables for both targets, per-row net $/hr farm economics in the app, and a perturbation table covering λ, the temporal split, the cure, momentum, gas, allocation and Duan.
+- New in v8.2: a Huber robust comparison for the size/value curve (β −0.867 vs ridge −0.925; held-out RMSE 2.091 / 2.030 vs ridge 2.091 / 2.068 — ties Test 1, improves Test 2; the headline stays ridge, see "Huber size-curve"), peer-odds ROC-AUC 0.761 / 0.743 on the two held-out gates, and bootstrap rank ranges on every row (median span 56 ranks; 14 of the top 15 stay inside the top 50 in every replicate). The v8 additions stay: Target 2 refit on the 642 eligible rows (Spearman ρ 0.970 vs the headline board, top-15 overlap 10/15), full calibration tables for both targets, per-row net $/hr farm economics in the app, and a perturbation table covering λ, the temporal split, the cure, momentum, gas, allocation and Duan.
 - Valuation is noisy: implied out-of-sample R² is 16.0% and the 80% prediction interval spans roughly two orders of magnitude. Duan smearing (12.22×) stays a diagnostic, never applied — it would put every point estimate above its own 80% interval.
 - All 758 protocols are accounted for (416 tokenized · 226 ranked · 116 set aside with reasons); 40/40 watchlist protocols are ranked, 2 via a disclosed exemption.
 
 A token launch radar over the sealed DefiLlama snapshot of 14 November 2026. Of the snapshot's 758 protocols, 342 record no token under the strict token rule below. Of those 342, 226 are ranked here — the house's 40-protocol watchlist included, as a floor and not a ceiling — by a Peer-Median Implied EV: the probability that the protocol launches a token of its own within 12 months, times the log-scale point value (peer-implied circulating market cap) that token would plausibly carry if it did. EV here = P(launch) × log-scale point value; it is not a mathematical expectation — the mean-based analogue is 12.22× higher (see Duan under Target 1). The other 116 no-token rows are set aside into two audited buckets, never ranked as fresh launches and never deleted: 18 children that inherit an existing token from a tokenized parent brand in the same snapshot, and 98 structural rows — 86 in custodial/peg categories (CEX, Bridge, Canonical Bridge, Restaked BTC, Anchor BTC, Decentralized BTC, Stablecoin Wrapper), 3 exchange products and 7 wrapped/staked derivative names under the brief's own product tests, and 2 rows whose brand belongs to a publicly listed parent (Figure Markets). Every set-aside row is shown in full on the dashboard and in `dashboard/set-aside.md` (written by the build into the output directory), ranked by the P(launch) it would have carried, with the rule and reason per row. It is the entry's own model output, not a price prediction, and "records no token" is DefiLlama's record, not proof that none exists.
 
-Submission title: **Mindful Lens: regression covariates gated on two OOS tests; robustness & calibration tables; costed farm verdicts on 226 rows; 40/40 watchlist ranked (2 via disclosed exemption)**.
+Submission title: **Mindful Lens: Huber size-curve + peer-odds AUC + bootstrap rank ranges; regression covariates gated on two OOS tests; 40/40 watchlist ranked (2 via disclosed exemption)**.
 
 ## Accounting strip
 
@@ -28,23 +28,25 @@ The dashboard header carries a one-line accounting strip, computed from the same
 
 The top 15 ranked rows include 9 watchlist rows. Most are genuine pre-token candidates — Veda (#2, $11.5M), Curvance (#8, $7.5M), Tydro (#13, $6.9M) — but two watchlist rows the fitted model itself ranks at the top are model blind spots, not launch candidates: USDD (#1, $13.9M, a CDP stablecoin) and Bittensor dTAO (#5, $9.2M, a subnet mechanism of already-tokenized TAO). Neither trips any set-aside rule, and the watchlist gate only requires all 40 watchlist slugs to be present in `board.json` — it does not set their rank. The model's rules have no test for a live stablecoin in CDP or an L1-ecosystem sub-protocol, so those two stay ranked: a disclosed blind spot, badged "Disclosed limitation" on the board, not a gate mandate. Three non-watchlist rows a reader might expect near the top do not rank: Coinbase Wrapped Staked ETH and both Figure Markets rows sit in the set-aside table with their reasons.
 
-| Rank | Protocol | Category | Watchlist | TVL | P(launch) uncured (cured) | Peer-implied mcap (80% PI) | Peer-Median Implied EV | Break-even capital | Net $/hr ($10k / $25k) | Farm verdict |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | USDD | CDP | yes | $1,055.8M | 25.2% (17.4%) | $55.2M ($3.7M–$488.8M) | $13.9M | $6,820 | +$0.34 / +$1.96 | Farm* (mechanical; disclosed limitation) |
-| 2 | Veda | Onchain Capital Allocator | yes | $1,563.4M | 16.9% (12.5%) | $67.9M ($4.5M–$600.9M) | $11.5M | $12,277 | −$0.27 / +$1.50 | Farm |
-| 3 | RocketSwap Anubis V2 | Dexs | — | $350.3M | 34.7% (23.8%) | $30.9M ($2.1M–$273.6M) | $10.7M | $2,940 | +$1.21 / +$3.77 | Farm |
-| 4 | Liquid Collective | Liquid Staking | — | $545.6M | 26.8% (15.0%) | $39.0M ($2.6M–$345.4M) | $10.5M | $225,485 | −$66.35 / −$61.73 | Skip |
-| 5 | Bittensor dTAO | Dexs | yes | $376.0M | 28.5% (18.8%) | $32.1M ($2.1M–$284.0M) | $9.2M | $3,694 | +$0.86 / +$2.90 | Farm* (mechanical; disclosed limitation) |
-| 6 | CIAN Yield Layer | Yield Aggregator | — | $280.3M | 28.4% (18.2%) | $27.5M ($1.8M–$243.3M) | $7.8M | $3,224 | +$3.04 / +$9.77 | Farm |
-| 7 | BitFi Basis | Basis Trading | — | $214.9M | 31.8% (19.6%) | $23.9M ($1.6M–$211.6M) | $7.6M | $2,539 | +$4.25 / +$12.79 | Farm |
-| 8 | Curvance | Lending | yes | $136.3M | 39.8% (23.5%) | $18.8M ($1.3M–$166.6M) | $7.5M | $1,636 | +$3.80 / +$10.61 | Farm |
-| 9 | b14g | Restaking | yes | $173.9M | 34.2% (18.8%) | $21.4M ($1.4M–$189.3M) | $7.3M | $2,137 | +$5.32 / +$15.48 | Farm |
-| 10 | OnRe | RWA | yes | $308.9M | 24.3% (17.3%) | $28.9M ($1.9M–$256.1M) | $7.0M | $316 | +$3.26 / +$8.30 | Farm |
-| 11 | Symbiotic | Collateral Markets | yes | $253.9M | 26.6% (16.8%) | $26.1M ($1.7M–$231.0M) | $6.9M | $158,160 | −$33.41 / −$30.03 | Skip |
-| 12 | Polymarket International | Prediction Market | — | $320.2M | 23.3% (11.2%) | $29.5M ($2.0M–$261.0M) | $6.9M | $4,192 | +$1.04 / +$3.72 | Farm |
-| 13 | Tydro | Lending | yes | $111.3M | 40.6% (22.6%) | $16.9M ($1.1M–$149.7M) | $6.9M | $1,458 | +$4.35 / +$12.00 | Farm |
-| 14 | Defi Saver Asset Management | CDP Manager | — | $276.4M | 24.3% (10.5%) | $27.3M ($1.8M–$241.5M) | $6.6M | $3,748 | +$1.23 / +$4.17 | Farm |
-| 15 | OpenTrade | RWA | yes | $241.5M | 25.7% (17.3%) | $25.4M ($1.7M–$225.0M) | $6.5M | $3,327 | +$2.66 / +$8.65 | Farm |
+| Rank | Protocol | Category | Watchlist | TVL | P(launch) uncured (cured) | Peer-implied mcap (80% PI) | Peer-Median Implied EV | Rank range (bootstrap) | Break-even capital | Net $/hr ($10k / $25k) | Farm verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | USDD | CDP | yes | $1,055.8M | 25.2% (17.4%) | $55.2M ($3.7M–$488.8M) | $13.9M | #1–#20 | $6,820 | +$0.34 / +$1.96 | Farm* (mechanical; disclosed limitation) |
+| 2 | Veda | Onchain Capital Allocator | yes | $1,563.4M | 16.9% (12.5%) | $67.9M ($4.5M–$600.9M) | $11.5M | #1–#10 | $12,277 | −$0.27 / +$1.50 | Farm |
+| 3 | RocketSwap Anubis V2 | Dexs | — | $350.3M | 34.7% (23.8%) | $30.9M ($2.1M–$273.6M) | $10.7M | #1–#13 | $2,940 | +$1.21 / +$3.77 | Farm |
+| 4 | Liquid Collective | Liquid Staking | — | $545.6M | 26.8% (15.0%) | $39.0M ($2.6M–$345.4M) | $10.5M | #1–#9 | $225,485 | −$66.35 / −$61.73 | Skip |
+| 5 | Bittensor dTAO | Dexs | yes | $376.0M | 28.5% (18.8%) | $32.1M ($2.1M–$284.0M) | $9.2M | #2–#199 | $3,694 | +$0.86 / +$2.90 | Farm* (mechanical; disclosed limitation) |
+| 6 | CIAN Yield Layer | Yield Aggregator | — | $280.3M | 28.4% (18.2%) | $27.5M ($1.8M–$243.3M) | $7.8M | #3–#29 | $3,224 | +$3.04 / +$9.77 | Farm |
+| 7 | BitFi Basis | Basis Trading | — | $214.9M | 31.8% (19.6%) | $23.9M ($1.6M–$211.6M) | $7.6M | #4–#23 | $2,539 | +$4.25 / +$12.79 | Farm |
+| 8 | Curvance | Lending | yes | $136.3M | 39.8% (23.5%) | $18.8M ($1.3M–$166.6M) | $7.5M | #4–#17 | $1,636 | +$3.80 / +$10.61 | Farm |
+| 9 | b14g | Restaking | yes | $173.9M | 34.2% (18.8%) | $21.4M ($1.4M–$189.3M) | $7.3M | #5–#22 | $2,137 | +$5.32 / +$15.48 | Farm |
+| 10 | OnRe | RWA | yes | $308.9M | 24.3% (17.3%) | $28.9M ($1.9M–$256.1M) | $7.0M | #4–#25 | $316 | +$3.26 / +$8.30 | Farm |
+| 11 | Symbiotic | Collateral Markets | yes | $253.9M | 26.6% (16.8%) | $26.1M ($1.7M–$231.0M) | $6.9M | #6–#23 | $158,160 | −$33.41 / −$30.03 | Skip |
+| 12 | Polymarket International | Prediction Market | — | $320.2M | 23.3% (11.2%) | $29.5M ($2.0M–$261.0M) | $6.9M | #6–#25 | $4,192 | +$1.04 / +$3.72 | Farm |
+| 13 | Tydro | Lending | yes | $111.3M | 40.6% (22.6%) | $16.9M ($1.1M–$149.7M) | $6.9M | #7–#22 | $1,458 | +$4.35 / +$12.00 | Farm |
+| 14 | Defi Saver Asset Management | CDP Manager | — | $276.4M | 24.3% (10.5%) | $27.3M ($1.8M–$241.5M) | $6.6M | #8–#20 | $3,748 | +$1.23 / +$4.17 | Farm |
+| 15 | OpenTrade | RWA | yes | $241.5M | 25.7% (17.3%) | $25.4M ($1.7M–$225.0M) | $6.5M | #5–#24 | $3,327 | +$2.66 / +$8.65 | Farm |
+
+The "Rank range" column is the v8.2 bootstrap range (see "Bootstrap rank ranges"): the best and worst rank the row takes over 25 seeded resamples of both training sets. Exact ranks are fragile — the median row spans 56 ranks — but the top set is fairly stable: 14 of the top 15 stay inside the top 50 in every replicate. The exception is Bittensor dTAO (#5, range #2–#199): its rank rides on the Dexs category prior, which the resamples move the most.
 
 No row from a set-aside category sits in the top 15; USDD (#1, CDP stablecoin) is the one peg-like row, ranked as a disclosed limitation. The median EV is $1.62M ($1,619,916) of Peer-Median Implied EV; the smallest, $35,938. Liquid Collective at #4 is flagged Low Capital Efficiency — one of two top-15 rows so flagged (the other is Symbiotic #11). 26 of the 40 watchlist protocols sit in the top 50: that count is reported as a neutral coverage fact, not as evidence of model quality, because watchlist rows are exempt from both set-aside rules — though only two watchlist rows on the board (Saturn #43 and Mezo Earn #56) are ranked only because of that exemption. The wrapped/staked test catches rows named after the receipt token itself; a brand-named liquid-staking protocol ranks, because any governance token would be issued by the brand — nine rows named "<provider> Staked SOL" are set aside in total (seven by the wrapped/staked product-name test, plus Bybit Staked SOL by the exchange-name test and Binance Staked SOL by brand inheritance) while Liquid Collective (#4) ranks.
 
@@ -162,6 +164,32 @@ Out-of-fold predictions for the 128 valuation peers: median observed vs median p
 
 The single-feature curve cannot see category: it over-prices Lending, Liquid Staking and Yield peers (negative bias — their observed mcap/TVL sits well below the curve) and under-prices CEX, Canonical Bridge and Basis Trading peers (positive bias up to +1.09 log points). The category prior was tried for valuation and rejected by both gates (Test 1 RMSE 2.313 vs 2.091), so the bias stays as a disclosed limitation rather than a fitted term. Overall: implied out-of-sample R² 16.0%, out-of-fold median residual +0.02 log points, empirical 80% PI coverage 79.7% (102 of 128 out-of-fold predictions inside their interval).
 
+## Huber size-curve (Target 1 comparison)
+
+The valuation residuals are heavy-tailed (RMSE above 2 log points, Duan 12.22×), which is exactly the case Huber robust regression is built for: iteratively reweighted least squares with Huber weights w = min(1, k·s/|r|), s = 1.4826 × MAD of the residuals, k = 1.345 — a peer whose log-residual is an outlier is down-weighted, never deleted, so the curve follows the typical peer rather than the right tail. Same 128 peers, same gated term (ln(TVL)), same two gates on identical splits (same seed), fitted by Huber IRLS instead of ridge:
+
+| Fit | Standardized ln(TVL) β | Raw equation ln(mcap/TVL) = | Test 1 RMSE | Test 2 RMSE | OOF median residual | 80% PI coverage |
+| --- | --- | --- | --- | --- | --- | --- |
+| Ridge (headline) | −0.925 | 6.899 − 0.474·ln(TVL) | 2.091 | 2.068 | +0.02 | 79.7% |
+| Huber (k = 1.345) | −0.867 | 6.376 − 0.445·ln(TVL) | 2.091 | 2.030 | +0.04 | 79.7% |
+
+The flatter Huber slope lifts the big-TVL rows' implied caps: recomputing from the rounded Huber equation gives USDD $60.5M (ridge $55.2M) and Veda $75.2M (ridge $67.9M). The board Huber implies is nearly the headline board (Spearman ρ 0.999, top-15 overlap 14/15, top-50 49/50, median EV $1.56M vs $1.62M, Farm rows 196 — see the Huber perturbation in "Robustness"). The headline stays ridge: Huber ties Test 1 (2.091 vs 2.091) and improves Test 2 (2.030 vs 2.068), but it was not a gated candidate — the gates select terms, not estimators — so switching the estimator on Test 2 alone would be cherry-picking. Huber is reported as a comparison, and its board as a perturbation, not adopted.
+
+## Peer-odds discrimination (ROC-AUC)
+
+Held-out ROC-AUC of the token-odds model, computed from the same out-of-fold predictions the log-loss and Brier scores come from — no new fits, no in-sample numbers:
+
+| Score | Test 1 (stratified 5-fold, n = 758) | Test 2 (temporal cohorts, n = 645 dated rows) |
+| --- | --- | --- |
+| Propensity P(has_token) | 0.761 | 0.743 |
+| Headline P(launch) (12-month hazard) | 0.607 | 0.581 |
+
+The propensity AUC is the model's own discrimination: how well the held-out odds separate tokenized from tokenless peers. The hazard-score AUC is lower by construction — the hazard is a forward conditional probability given still tokenless at age t, so older tokenized rows score low on it (they have already launched; their remaining 12-month hazard is small) — and it is reported for completeness, not as a second discrimination claim. Neither AUC is launch prediction: the snapshot has no launch outcomes, so has_token is cross-sectional — a protocol that already has a token counts as a positive — and the AUCs measure separation on that cross-sectional label, not the ability to predict a future launch.
+
+## Bootstrap rank ranges
+
+Every row carries a bootstrap rank range [best, worst] (and a median rank) in the board table and its detail view: 25 replicates, one fixed seed (20261206), resampling both training sets with replacement — the 128 valuation peers and all 758 odds rows — refitting both models with the headline's gated term sets (held fixed, so the ranges measure sampling variation of the fits, not term-selection churn) and rescoring the ranked field. Summary: median range width 56 ranks, mean 62.5, widest 197 (Bittensor dTAO, #2–#199); 14 of the top 15 stay inside the top 50 in every replicate. Read the ranges as the honest error bars on exact ranks: adjacent rows' EVs differ by less than sampling noise moves them, so #8 vs #12 is noise while the top set is fairly stable. The ranges are deterministic — the same snapshot replays the same ranges — and the headline board never changes under them.
+
 ## Robustness
 
 The headline fit never changes in this section: every row below rescores the same 226 ranked rows under one changed choice and compares against the headline board. Spearman ρ is over all 226 ranks; overlaps count shared rows in the headline top 15 / top 50.
@@ -180,6 +208,7 @@ Refitting the odds model on the eligible rows only (416 tokenized + 226 ranked) 
 | Perturbation | Spearman ρ | Top-15 overlap | Top-50 overlap | Median EV | Farm rows |
 | --- | --- | --- | --- | --- | --- |
 | Target 2 refit on 642 eligible rows | 0.970 | 10/15 | 44/50 | $1.76M | 198 |
+| Huber robust regression (k = 1.345) for Target 1 valuation | 0.999 | 14/15 | 49/50 | $1.56M | 196 |
 | Ridge/logistic λ = 0.25 (headline λ = 1.0) | 1.000 | 15/15 | 50/50 | $1.65M | 196 |
 | Ridge/logistic λ = 4.0 (headline λ = 1.0) | 0.998 | 14/15 | 48/50 | $1.52M | 196 |
 | Temporal gate split at the 50th percentile (headline 65th) | 0.911 | 13/15 | 41/50 | $3.32M | 206 |
@@ -192,7 +221,7 @@ Refitting the odds model on the eligible rows only (416 tokenized + 226 ranked) 
 | User allocation 10% (headline 7.5% midpoint) | 1.000 | 15/15 | 50/50 | $1.62M | 197 |
 | Duan smearing on (V_hat × 12.22) | 1.000 | 15/15 | 50/50 | $19.80M | 222 |
 
-What the table says: the board is nearly insensitive to the L2 penalty (ρ ≥ 0.998, top-15 overlap ≥ 14/15 — λ moves a few mid-board ranks and the break-evens) and exactly insensitive to gas tiers and the allocation midpoint (ρ = 1.000 — those move break-evens and Farm counts only, never ranks). It is sensitive to the temporal split and to the cure, and those are the two places the headline is most fragile. At the 50th-percentile split the odds model drops the age term entirely (keeps momentum, chain, category prior), so the hazard falls back to the raw propensity and the median EV doubles to $3.32M. At the 75th-percentile split the valuation keeps no term at all (intercept only) and the median EV falls to $1.16M. The 65th-percentile headline sits between those two failure modes, which is why the split choice is stated, not hidden. Duan cannot move ranks (a uniform scale) but flips 26 of the 30 Skip rows to Farm — the verdict flip is an artefact of dividing break-evens by 12.22, not new information, which is why Duan stays a diagnostic. All numbers in this section are recomputed by the build (`audit.robustness` in `data.js`) and mirrored in the dashboard audit panel.
+What the table says: the board is nearly insensitive to the L2 penalty (ρ ≥ 0.998, top-15 overlap ≥ 14/15 — λ moves a few mid-board ranks and the break-evens) and exactly insensitive to gas tiers and the allocation midpoint (ρ = 1.000 — those move break-evens and Farm counts only, never ranks). Huber barely moves the board either (ρ 0.999, top-15 overlap 14/15) — the robust fit lifts the big rows' implied caps by a few percent and almost nothing else. It is sensitive to the temporal split and to the cure, and those are the two places the headline is most fragile. At the 50th-percentile split the odds model drops the age term entirely (keeps momentum, chain, category prior), so the hazard falls back to the raw propensity and the median EV doubles to $3.32M. At the 75th-percentile split the valuation keeps no term at all (intercept only) and the median EV falls to $1.16M. The 65th-percentile headline sits between those two failure modes, which is why the split choice is stated, not hidden. Duan cannot move ranks (a uniform scale) but flips 26 of the 30 Skip rows to Farm — the verdict flip is an artefact of dividing break-evens by 12.22, not new information, which is why Duan stays a diagnostic. All numbers in this section are recomputed by the build (`audit.robustness` in `data.js`) and mirrored in the dashboard audit panel.
 
 ## Snapshot accounting
 
@@ -236,12 +265,12 @@ node --test tests/*.test.mjs
 
 Requires Node ≥ 22.18.
 
-`main.ts` reads the snapshot, fits both models, writes `board.json`, `data.js`, copies `dashboard/` and `screenshots/`, writes the set-aside list into `dashboard/set-aside.md` (every set-aside row, ranked by its fitted P(launch), with a cured-sensitivity column), and writes `dossier.json` with `buildDossier` from `vendor/makefun-board.ts`. Two runs on the same snapshot produce byte-identical outputs (fixed-seed folds, no wall-clock, no unseeded randomness anywhere in scoring). Determinism is verified two ways: by rebuilding under two time zones (America/New_York, Asia/Tokyo) and confirming byte-identical outputs, and by code inspection — the model reads no wall clock (`Date.now()` and no-argument `new Date()` appear nowhere in the scoring path; the only date construction takes explicit milliseconds from the snapshot's frozen `as_of`).
+`main.ts` reads the snapshot, fits both models, writes `board.json`, `data.js`, copies `dashboard/` and `screenshots/`, writes the set-aside list into `dashboard/set-aside.md` (every set-aside row, ranked by its fitted P(launch), with a cured-sensitivity column), and writes `dossier.json` with `buildDossier` from `vendor/makefun-board.ts`. Two runs on the same snapshot produce byte-identical outputs (fixed-seed folds, no wall-clock, no unseeded randomness anywhere in scoring — the bootstrap rank ranges use the fixed seed 20261206). Determinism is verified two ways: by rebuilding under two time zones (America/New_York, Asia/Tokyo) and confirming byte-identical outputs, and by code inspection — the model reads no wall clock (`Date.now()` and no-argument `new Date()` appear nowhere in the scoring path; the only date construction takes explicit milliseconds from the snapshot's frozen `as_of`).
 
 ## Layout
 
 - `main.ts` — the entry program (Node 22, standard library only)
-- `lib/model.ts` — the strict token rule, the ridge/logistic fits, dual out-of-sample gating, farm plans, board assembly, robustness sensitivities
+- `lib/model.ts` — the strict token rule, the ridge/logistic fits, dual out-of-sample gating, farm plans, board assembly, robustness sensitivities, the Huber robust comparison, held-out ROC-AUCs and bootstrap rank ranges
 - `dashboard/` — the static page: `index.html`, `app.css`, `app.js` (renders with no network)
 - `screenshots/` — board, detail view, filtered view, captured from this build
 - `plots/` — fitted power-law and hazard-by-age curves, deterministic SVG rendered by `tools/plots.mjs` from the sealed snapshot

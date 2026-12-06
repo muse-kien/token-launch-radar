@@ -1,4 +1,4 @@
-// Launch Radar v8 — the page. Reads window.RADAR and renders the board, filters, detail view, set-aside list and audit panel. No network, no framework. Hash routes: #/detail/<slug>, #/filter/watchlist.
+// Launch Radar — renders window.RADAR (board, filters, detail, set-aside, audit). No network. Hash routes: #/detail/<slug>, #/filter/watchlist.
 
 (function () {
   'use strict';
@@ -29,6 +29,11 @@
     if (!finite(n)) return '—';
     return (n < 0 ? '-$' : '+$') + Math.abs(n).toFixed(2);
   }
+  // Bootstrap rank range '#lo–#hi' (v8.2); '—' when data.js predates it.
+  function rankRange(r) {
+    if (!finite(r.rankLo) || !finite(r.rankHi)) return '—';
+    return '#' + Math.round(r.rankLo) + '–#' + Math.round(r.rankHi);
+  }
   function verdictLabel(r) {
     if (r.low_capital_efficiency) return 'Low Capital Efficiency / Skip for Small Size';
     if (DISCLOSED_LIMITATIONS[r.slug]) return 'Farm* (mechanical; disclosed limitation)';
@@ -39,7 +44,7 @@
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
-  // Exposed so the test suite can drive the pure formatters without a browser.
+  // Test hooks for the pure formatters.
   window.RADAR_TEST_HOOKS = { compact: compact, full: full, pct: pct, esc: esc, netFmt: netFmt };
 
   function showDataError() {
@@ -73,7 +78,7 @@
   var bySlug = Object.create(null);
   rows.forEach(function (r) { bySlug[r.slug] = r; });
 
-  // The two top-board rows whose known limitation the snapshot cannot catch. Display only: no slug here influences any score, rank or figure.
+  // Known-limitation rows (display only: no slug here influences any score).
   var DISCLOSED_LIMITATIONS = {
     'usdd': 'its parent ecosystem TRON already has TRX, and the protocol is itself a live stablecoin',
     'bittensor-dtao': 'its parent ecosystem Bittensor already has TAO',
@@ -156,6 +161,7 @@
         '<td class="num">' + (finite(r.p_launch) ? (r.p_launch * 100).toFixed(1) + '%' : '—') + '</td>' +
         '<td class="num">' + compact(r.implied_mcap_usd) + '</td>' +
         '<td class="num implied">' + compact(r.implied_value_usd) + '</td>' +
+        '<td class="num">' + rankRange(r) + '</td>' +
         '<td class="num">' + (finite(r.farmer_yield_bps) ? r.farmer_yield_bps + ' bps' : '—') + '</td>' +
         '<td class="num">' + (r.break_even_capital_usd === -1 ? '—' : compact(r.break_even_capital_usd)) + '</td>' +
         '<td class="num">' + netFmt(r.net_usd_per_hr_10k) + ' / ' + netFmt(r.net_usd_per_hr_25k) + '</td></tr>';
@@ -177,15 +183,14 @@
       '<td class="num">' + compact(p.tvl_usd) + '</td><td class="num">' + compact(p.mcap_usd) + '</td></tr>';
   }).join('');
 
-  // ---- set-aside buckets -----------------------------------------------------
+  // Set-aside buckets.
   var inherited = Array.isArray(R.inheritedToken) ? R.inheritedToken : [];
   var structural = Array.isArray(R.structuralNonLaunch) ? R.structuralNonLaunch : [];
   var excludedNote = el('excluded-note');
   if (excludedNote) {
     excludedNote.textContent = inherited.length + ' rows inherit an existing token from a tokenized parent brand in the same snapshot, and ' +
       structural.length + ' rows trip a structural test (a custodial/peg category, the brief\'s own exchange-name or wrapped/staked product-name tests, or the listed-parent brand list); neither group is ranked as a fresh launch. Watchlist rows are never set aside: the gate requires every watchlist protocol among the board\'s rows. ' +
-      'Rows below are ranked by the P(launch) they would have carried; a set-aside is never a claim a row will never launch. ' +
-      'The structural tests are hand-coded rules, not gated model terms.';
+      'Rows below are ranked by the P(launch) they would have carried.';
   }
   function excludedRow(p, bucket) {
     return '<tr><td><span class="name">' + esc(p.name) + '</span></td><td>' + bucket + '</td><td>' +
@@ -241,7 +246,7 @@
       '<p>Intercept (mean ln(mcap/TVL)) ' + v.intercept.toFixed(3) + '. Held-out RMSE: stratified 5-fold ' +
       v.test1Rmse.toFixed(3) + ' vs intercept-only baseline ' + v.baselineTest1Rmse.toFixed(3) +
       '; temporal cohort holdout ' + v.test2Rmse.toFixed(3) + ' vs baseline ' + v.baselineTest2Rmse.toFixed(3) +
-      '. Point estimate is the log-scale point estimate exp(ŷ) (the conditional median only if the log residuals are symmetric — see the calibration diagnostics below); Duan smearing ' + v.duanSmearing.toFixed(2) +
+      '. Point estimate is the log-scale point estimate exp(ŷ) (the conditional median only if the log residuals are symmetric — see Calibration below); Duan smearing ' + v.duanSmearing.toFixed(2) +
       ' is a diagnostic only and leaves all ranks unchanged. 80% prediction interval from out-of-fold residuals: ' +
       v.pi80Lo.toFixed(2) + ' to +' + v.pi80Hi.toFixed(2) + ' log points.</p>' +
       termTable(v.terms, 'Test 1 RMSE', 'Test 2 RMSE') +
@@ -254,7 +259,7 @@
             (finite(v.oofMedianResidual) ? (v.oofMedianResidual >= 0 ? '+' : '') + v.oofMedianResidual.toFixed(2) : '—') +
             ' log points — the point estimate is the conditional median only if the log residuals are symmetric. ' +
             'Empirical 80% PI coverage out-of-fold ' +
-            (finite(v.pi80Coverage) ? (v.pi80Coverage * 100).toFixed(1) + '%' : '—') + ' (target 80%; the band is the 10th–90th percentile of those same out-of-fold residuals, so this is a consistency check, not independent validation).</p>');
+            (finite(v.pi80Coverage) ? (v.pi80Coverage * 100).toFixed(1) + '%' : '—') + ' (target 80%).</p>');
         }
         if (Array.isArray(v.categoryResiduals) && v.categoryResiduals.length > 0) {
           parts.push('<table><thead><tr><th>Category</th><th class="num">n</th><th class="num">Median observed mcap/TVL</th><th class="num">Median predicted mcap/TVL</th><th class="num">OOF log-residual bias</th><th class="num">80% PI coverage</th></tr></thead><tbody>' +
@@ -268,6 +273,15 @@
         }
         return parts.join('');
       })() +
+      (function huberHtml() {
+        var h = v.huber;
+        if (!h || !finite(h.test1Rmse)) return '';
+        var beta = v.coefficients[0] ? v.coefficients[0].coefficient : NaN;
+        return '<h3>Huber comparison — Target 1</h3><p>Same ' + v.nTrain + ' peers, same gated term, fitted by Huber IRLS (k = ' + h.k.toFixed(3) + ') instead of ridge: β ' +
+          h.coefficient.toFixed(3) + ' vs ridge ' + (finite(beta) ? beta.toFixed(3) : '—') + '; held-out RMSE ' +
+          h.test1Rmse.toFixed(3) + ' / ' + h.test2Rmse.toFixed(3) + ' vs ridge ' + v.test1Rmse.toFixed(3) + ' / ' + v.test2Rmse.toFixed(3) +
+          '. Headline stays ridge: Huber was not a gated candidate, so switching estimators on Test 2 alone would be cherry-picking.</p>';
+      })() +
       '<h3>Token odds — L2 logistic on has_token, all ' + o.nTrain + ' protocols</h3>' +
       '<p>Base tokenization rate ' + (o.baseRate * 100).toFixed(1) + '%. Held-out log-loss: test 1 ' +
       o.test1LogLoss.toFixed(3) + ' (baseline ' + o.baselineTest1LogLoss.toFixed(3) + '), test 2 ' +
@@ -280,7 +294,7 @@
           'P(launch) means the probability of launching within 365 days, given still tokenless, uncured (cure shown as sensitivity). ' +
           'The cure/plateau scaling (c = ' +
           (finite(o.curePlateau) ? o.curePlateau.toFixed(3) : '—') + ' from ' + o.curePlateauN +
-          ' protocols older than 3 years) is OFF in the headline: it scales an already-fitted curve rather than refitting it, so it double-counts the never-launchers and fails the temporal-cohort gate. The cured hazard is shown only as a sensitivity column.'
+          ' protocols older than 3 years) is OFF in the headline (it double-counts the never-launchers and fails the temporal-cohort gate). The cured hazard is shown only as a sensitivity column.'
         : 'The age term did not survive with a positive slope, so P(launch) is the calibrated peer-set propensity directly.') +
       '</p>' +
       (function fittedParamsHtml() {
@@ -305,6 +319,13 @@
           '<p>Mean absolute error: cured ' + o.cureCalibration.maeCure.toFixed(3) + ' vs uncured ' + o.cureCalibration.maeUncured.toFixed(3) +
           ' — the cured curve sits below the observed rate in every age bucket, so the cure is OFF in the headline; the cured P is shown only as a sensitivity.</p>'
         : '<p>Cure calibration is not available on this snapshot.</p>') +
+      (function aucHtml() {
+        if (!finite(o.aucTest1) || !finite(o.aucTest2)) return '';
+        return '<h3>Peer-odds discrimination — held-out ROC-AUC</h3><p>ROC-AUC of the out-of-fold propensity P(has_token) against has_token: ' +
+          o.aucTest1.toFixed(3) + ' on Test 1 (n = ' + o.aucN1 + '), ' + o.aucTest2.toFixed(3) + ' on Test 2 (n = ' + o.aucN2 + ', dated rows only). ' +
+          'The headline P(launch) score itself (the 12-month hazard) scores ' + (finite(o.aucHazardTest1) ? o.aucHazardTest1.toFixed(3) : '—') + ' / ' + (finite(o.aucHazardTest2) ? o.aucHazardTest2.toFixed(3) : '—') +
+          ' — lower by construction: the hazard is a forward conditional probability, so older tokenized rows score low on it. Neither is launch prediction: the snapshot has no launch outcomes.</p>';
+      })() +
       termTable(o.terms, 'Test 1 log-loss', 'Test 2 log-loss') +
       '<h3>Integrity checks</h3><ul class="checks">' +
       '<li>' + g.watchlistPreToken + ' / ' + g.snapshotWatchlist + ' watchlist protocols in the pre-token rank; ' +
@@ -334,8 +355,7 @@
           ? 'Hazard monotonicity: F(t+365) − F(t) is positive on ' +
             (rb.hazardMonotonicity.rowsChecked - rb.hazardMonotonicity.nonPositiveCount) + ' of ' +
             rb.hazardMonotonicity.rowsChecked + ' scored rows (smallest ΔF ' +
-            rb.hazardMonotonicity.minDeltaF.toFixed(3) + '); the ' + rb.hazardMonotonicity.nonPositiveCount +
-            ' non-positive rows are the youngest protocols, whose hazard is floored at 0.01 — see the README. '
+            rb.hazardMonotonicity.minDeltaF.toFixed(3) + '). '
           : '';
         return '<h3>Robustness — how much does the board move when the fitted choices move?</h3>' +
           '<p>Target 2 refit on the 642 eligible rows (416 tokenized + 226 ranked): base rate ' +
@@ -345,6 +365,14 @@
           refit.headlineTest1LogLoss.toFixed(3) + ' / ' + refit.headlineTest2LogLoss.toFixed(3) +
           '. Spearman ρ vs the headline board ' + refit.spearmanRho.toFixed(3) + '; top-15 overlap ' + refit.top15Overlap +
           '/15; top-50 overlap ' + refit.top50Overlap + '/50. ' + moves + mono + '</p>' +
+          (function bootstrapHtml() {
+            var boot = audit.bootstrap;
+            if (!boot || !finite(boot.medianWidth)) return '';
+            return '<p>Bootstrap rank ranges (' + boot.replicates + ' seeded resamples of both training sets, seed ' + boot.seed +
+              '): median span ' + boot.medianWidth.toFixed(0) + ' ranks (mean ' + boot.meanWidth.toFixed(0) +
+              '); the widest top-15 range spans ' + boot.top15MaxWidth + ' ranks, and ' + boot.top15WithinTop50 +
+              ' of the top 15 stay inside the top 50 in every replicate. Exact ranks are fragile; the top set is fairly stable.</p>';
+          })() +
           '<table><thead><tr><th>Perturbation</th><th class="num">Spearman ρ</th><th class="num">Top-15 overlap</th><th class="num">Top-50 overlap</th><th class="num">Median EV</th><th class="num">Farm rows</th></tr></thead><tbody>' +
           rb.perturbations.map(function (p) {
             return '<tr><td>' + esc(p.perturbation) + '</td><td class="num">' +
@@ -359,8 +387,8 @@
       '<p>Honest limits, stated plainly: the snapshot has no launch outcomes, so no model here is trained on observed launches. ' +
       'Token odds are a cross-sectional peer propensity (or a stationary-hazard transform of it), subject to survivorship bias and cohort effects. ' +
       'Market-cap values are peer-implied medians with a wide 80% interval; the residual RMSE above 2 log points means a typical peer is mispriced by a typical factor of ~8× (e^2.09). ' +
-      'The structural tests are hand-coded rules, never gated — a set-aside is not a claim a row will never launch; Liquid Staking, Liquid Restaking and Cross Chain Bridge categories rank on the board, set aside only when a name or brand trips a test. ' +
-      'Two top-board rows carry a known limitation the snapshot cannot catch: USDD (its parent ecosystem TRON already has TRX; the protocol is itself a live stablecoin) and Bittensor dTAO (TAO). Both are house watchlist rows — the gate requires every watchlist protocol among the board\'s rows — so they stay ranked with a “Disclosed limitation” badge; their non-watchlist counterparts (Coinbase Wrapped Staked ETH, Figure Markets Prime) are set aside by the structural tests in this build. ' +
+      'The structural tests are hand-coded rules, never gated — a set-aside is not a claim a row will never launch. ' +
+      'Two top-board rows carry a known limitation the snapshot cannot catch: USDD (its parent ecosystem TRON already has TRX; the protocol is itself a live stablecoin) and Bittensor dTAO (TAO). Both are house watchlist rows, so they stay ranked with a “Disclosed limitation” badge. ' +
       'Watchlist rows are exempt from both set-aside rules, so a watchlist row sitting high on the board is partly a coverage fact, not model validation — the count of watchlist rows in the top 50 is reported as coverage, never as evidence of quality. ' +
       'Farm yields assume a 5–10% user allocation of the implied market cap and are a proxy, not a promise.</p>';
     host.innerHTML = html;
@@ -385,6 +413,7 @@
       [compact(r.tvl_usd), 'total value locked'],
       [r.change_7d === null ? 'n/a' : (r.change_7d >= 0 ? '+' : '') + r.change_7d.toFixed(1) + '%', 'TVL change, 7 days'],
       [String(r.rank) + ' of ' + rows.length, 'rank on this board'],
+      [rankRange(r), 'bootstrap rank range (25 seeded resamples of both training sets)'],
       [age, 'time with no token recorded'],
       [r.watchlist ? 'Yes — above the $50M floor' : 'No — found below the floor', 'on the house watchlist'],
       [verdictLabel(r), 'small-account verdict'],

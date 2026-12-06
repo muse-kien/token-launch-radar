@@ -72,6 +72,9 @@ function row(overrides = {}) {
     net_usd_per_hr_10k: 1.5,
     net_usd_per_hr_25k: 4.42,
     annual_hours: 4.67,
+    rankLo: 1,
+    rankHi: 3,
+    rankMedian: 2,
     low_capital_efficiency: false,
     valuationTerms: [{ group: 'ln_tvl', label: 'ln(TVL)', contribution: -0.5, kept: true }],
     oddsTerms: [{ group: 'age', label: 'ln(age)', contribution: 0.3, kept: true }],
@@ -97,11 +100,22 @@ function audit(overrides = {}) {
       categoryResiduals: [
         { category: 'Lending', n: 15, medianObservedMcapTvl: 0.132, medianPredictedMcapTvl: 0.37, oofBias: -0.59, pi80Coverage: 0.67 },
       ],
+      huber: {
+        k: 1.345,
+        intercept: -1.496,
+        coefficient: -0.867,
+        rawIntercept: 6.376,
+        rawSlope: -0.445,
+        test1Rmse: 2.091,
+        test2Rmse: 2.03,
+        oofMedianResidual: 0.045,
+        pi80Coverage: 0.797,
+      },
       test1Rmse: 2.09,
       test2Rmse: 2.15,
       baselineTest1Rmse: 2.28,
       baselineTest2Rmse: 2.25,
-      coefficients: [],
+      coefficients: [{ group: 'ln_tvl', coefficient: -0.925 }],
       terms: [
         { group: 'ln_tvl', label: 'ln(TVL)', kept: true, test1: 2.09, test2: 2.15, test1Baseline: 2.28, test2Baseline: 2.25, reason: 'kept: improves out-of-sample RMSE on both held-out tests' },
         { group: 'chg', label: '7-day TVL momentum (signed-log, winsorized)', kept: false, test1: 2.12, test2: 2.16, test1Baseline: 2.09, test2Baseline: 2.15, reason: 'rejected by held-out test: adding it did not improve RMSE on both tests' },
@@ -141,6 +155,12 @@ function audit(overrides = {}) {
       terms: [
         { group: 'age', label: 'ln(age)', kept: true, test1: 0.59, test2: 0.63, test1Baseline: 0.64, test2Baseline: 0.7, reason: 'kept: improves out-of-sample log-loss and Brier score on both held-out tests' },
       ],
+      aucTest1: 0.761,
+      aucTest2: 0.743,
+      aucHazardTest1: 0.607,
+      aucHazardTest2: 0.581,
+      aucN1: 758,
+      aucN2: 645,
     },
     integrity: {
       snapshotProtocols: 758,
@@ -179,6 +199,14 @@ function audit(overrides = {}) {
       hazardMonotonicity: { minDeltaF: -0.763, nonPositiveCount: 3, rowsChecked: 226 },
       duanFlipCount: 26,
       duanSkipThreshold: 305544,
+    },
+    bootstrap: {
+      replicates: 25,
+      seed: 20261206,
+      medianWidth: 56,
+      meanWidth: 62.46,
+      top15MaxWidth: 197,
+      top15WithinTop50: 14,
     },
     ...overrides,
   };
@@ -283,6 +311,7 @@ test('a normal board renders rows, stats, the set-aside list and the audit panel
   assert.ok(!body.includes('<Protocol>'), 'no raw markup from data reaches the page');
   assert.match(body, /Skip for small size/, 'low-efficiency rows carry their flag');
   assert.match(body, /\+\$1\.50 \/ \+\$4\.42/, 'the board carries the Net $/hr ($10k / $25k) column');
+  assert.match(body, /#1–#3/, 'the board carries the bootstrap rank-range column');
   assert.match(elements.get('stats').innerHTML, /top Peer-Median Implied EV: Example/);
   assert.match(elements.get('live-body').innerHTML, /Live One/);
   assert.match(elements.get('tokenized-note').textContent, /0 of the 40 watchlist protocols record a token/);
@@ -295,6 +324,13 @@ test('a normal board renders rows, stats, the set-aside list and the audit panel
   assert.match(auditHtml, /Out-of-fold median residual \+0\.02 log points/);
   assert.match(auditHtml, /Empirical 80% PI coverage out-of-fold 79\.7%/);
   assert.match(auditHtml, /Lending/, 'the per-category residual table renders');
+  assert.match(auditHtml, /Huber comparison — Target 1/, 'the audit panel carries the Huber comparison');
+  assert.match(auditHtml, /β -0\.867 vs ridge -0\.925/, 'the audit panel states the Huber and ridge betas');
+  assert.match(auditHtml, /held-out RMSE 2\.091 \/ 2\.030 vs ridge 2\.090 \/ 2\.150/, 'the audit panel states the Huber held-out RMSEs');
+  assert.match(auditHtml, /Peer-odds discrimination — held-out ROC-AUC/, 'the audit panel carries the AUC block');
+  assert.match(auditHtml, /0\.761 on Test 1 \(n = 758\)/, 'the audit panel states the Test 1 propensity AUC');
+  assert.match(auditHtml, /0\.743 on Test 2 \(n = 645/, 'the audit panel states the Test 2 propensity AUC');
+  assert.match(auditHtml, /0\.607 \/ 0\.581/, 'the audit panel states the hazard-score AUCs');
   assert.match(auditHtml, /Age betas \(standardized\): ln\(age\) \+1\.107, ln\(age\)² \+0\.709, missing-age flag -0\.133/, 'the audit panel states the three age betas separately');
   assert.match(auditHtml, /Empirical-Bayes prior strength m = 10/);
   assert.match(auditHtml, /0–1y/, 'the Target 2 calibration table renders its age buckets');
@@ -302,6 +338,9 @@ test('a normal board renders rows, stats, the set-aside list and the audit panel
   assert.match(auditHtml, /Robustness — how much does the board move/, 'the audit panel carries the robustness section');
   assert.match(auditHtml, /Spearman ρ vs the headline board 0\.970/);
   assert.match(auditHtml, /Metric V1 #188 → #106/, 'the largest refit moves render');
+  assert.match(auditHtml, /Bootstrap rank ranges \(25 seeded resamples/, 'the audit panel carries the bootstrap summary');
+  assert.match(auditHtml, /median span 56 ranks/, 'the audit panel states the median bootstrap span');
+  assert.match(auditHtml, /14 of the top 15 stay inside the top 50/, 'the audit panel states the top-15 bootstrap stability');
   assert.match(auditHtml, /26 of the 30 Skip rows would flip to Farm/);
   assert.equal(elements.get('row-count').textContent, '2 of 2 protocols');
 });
@@ -326,6 +365,7 @@ test('the detail hash route renders the protocol’s decomposition and farm plan
   assert.match(detail, /\+\$1\.50/, 'the detail view states net $/hr at $10k');
   assert.match(detail, /\+\$4\.42/, 'the detail view states net $/hr at $25k');
   assert.match(detail, /4\.67 h/, 'the detail view states annual operator hours');
+  assert.match(detail, /#1–#3/, 'the detail view states the bootstrap rank range');
   assert.equal(elements.get('detail').hidden, false);
 });
 

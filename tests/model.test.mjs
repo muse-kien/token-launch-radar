@@ -12,10 +12,10 @@ import { readFileSync } from 'node:fs';
 
 import {
   ageDays, boardIssue, buildFoldContext, buildRadar, designRow, farmNumbers, farmPlan,
-  fitLogistic, fitRidge, fnv1a, gateOdds, gateValuation, groupColumns, homeChain,
+  fitHuber, fitLogistic, fitRidge, fnv1a, gateOdds, gateValuation, groupColumns, homeChain,
   isMcapAnomaly, isPlaceholder, mulberry32, parseSnapshot, peerComparables, predictLogistic,
-  predictRidge, recordsNoToken, recordsToken, scoreProtocol, solveLinear, termContributions,
-  tokenEvidence,
+  predictRidge, recordsNoToken, recordsToken, rocAuc, scoreProtocol, solveLinear, termContributions,
+  tokenEvidence, BOOTSTRAP_REPLICATES, BOOTSTRAP_SEED,
 } from '../lib/model.ts';
 import { resolveSnapshot, SKIP_NO_SNAPSHOT } from './snapshot.mjs';
 
@@ -144,6 +144,45 @@ test('fitLogistic separates two clean classes and stays inside (0, 1)', () => {
   const fit = fitLogistic(X, y, 0.1);
   assert.ok(predictLogistic(fit, [[-3]]) < 0.2, 'low end must score low');
   assert.ok(predictLogistic(fit, [[3]]) > 0.8, 'high end must score high');
+});
+
+test('fitHuber matches ridge on clean data and resists a gross outlier', () => {
+  const X = [[1], [2], [3], [4], [5], [6], [7], [8]];
+  const yClean = X.map(([v]) => 2 * v + 1);
+  const ridgeClean = fitRidge(X, yClean, 0.01);
+  const huberClean = fitHuber(X, yClean, 0.01);
+  assert.ok(Math.abs(predictRidge(huberClean, [8]) - 17) < 0.05, 'Huber recovers the clean line');
+  assert.ok(Math.abs(predictRidge(huberClean, [8]) - predictRidge(ridgeClean, [8])) < 0.01, 'Huber and ridge agree with no outlier');
+  // One gross outlier (+50 on the last point): the outlier is
+  // down-weighted, never deleted, so Huber stays closer to the true line
+  // than ridge at both ends.
+  const yOut = [3, 5, 7, 9, 11, 13, 15, 67];
+  const ridgeOut = fitRidge(X, yOut, 0.01);
+  const huberOut = fitHuber(X, yOut, 0.01);
+  assert.ok(
+    Math.abs(predictRidge(huberOut, [8]) - 17) < Math.abs(predictRidge(ridgeOut, [8]) - 17),
+    `Huber ${predictRidge(huberOut, [8])} must sit closer to 17 than ridge ${predictRidge(ridgeOut, [8])}`,
+  );
+  assert.ok(
+    Math.abs(predictRidge(huberOut, [1]) - 3) < Math.abs(predictRidge(ridgeOut, [1]) - 3),
+    `Huber ${predictRidge(huberOut, [1])} must sit closer to 3 than ridge ${predictRidge(ridgeOut, [1])}`,
+  );
+  // Deterministic: the same input replays the same fit.
+  const again = fitHuber(X, yOut, 0.01);
+  assert.deepEqual(huberOut.beta, again.beta);
+  assert.equal(huberOut.intercept, again.intercept);
+});
+
+test('rocAuc: perfect separation is 1, ties are 0.5, a missing class is NaN', () => {
+  assert.equal(rocAuc([0, 0, 1, 1], [0.1, 0.2, 0.8, 0.9]), 1);
+  assert.equal(rocAuc([0, 0, 1, 1], [0.9, 0.8, 0.2, 0.1]), 0);
+  assert.equal(rocAuc([0, 1], [0.5, 0.5]), 0.5);
+  assert.equal(rocAuc([1, 0, 1, 0], [0.9, 0.8, 0.3, 0.2]), 0.75);
+  assert.ok(Number.isNaN(rocAuc([0, 0, 0], [0.1, 0.2, 0.3])), 'no positive class');
+  assert.ok(Number.isNaN(rocAuc([1, 1], [0.1, 0.2])), 'no negative class');
+  // A tied block shares the average rank: two positives tied with two
+  // negatives at the same score score 0.5, not 0 or 1.
+  assert.equal(rocAuc([0, 1, 0, 1], [0.5, 0.5, 0.5, 0.5]), 0.5);
 });
 
 // --- fold context and feature hygiene -----------------------------------------
@@ -492,7 +531,7 @@ test('the robustness report pins the refit-on-642 sensitivity', NEEDS_SEALED, ()
   assert.equal(refit.largestMoves[0].name, 'Metric V1');
   assert.equal(refit.largestMoves[0].fromRank, 188);
   assert.equal(refit.largestMoves[0].toRank, 106);
-  assert.equal(rb.perturbations.length, 12, 'refit + 11 perturbations');
+  assert.equal(rb.perturbations.length, 13, 'refit + 12 perturbations');
   assert.equal(rb.duanFlipCount, 26, '26 of 30 Skip rows flip under Duan');
   assert.ok(Math.abs(rb.duanSkipThreshold - 305544) < 1, `Duan skip threshold ${rb.duanSkipThreshold}`);
   assert.equal(rb.hazardMonotonicity.rowsChecked, 342, 'monotonicity is checked over every scored row (226 ranked + 116 set aside)');
@@ -546,4 +585,90 @@ test('v8.1 QC: the cured-hazard perturbation actually varies P(launch)', NEEDS_S
   assert.ok(cured, 'cured perturbation present');
   assert.equal(cured.farmCount, 195, 'cured Farm count moves off the headline 196');
   assert.ok(Math.abs(cured.spearmanRho - 0.958) < 0.001, `cured ρ ${cured.spearmanRho}`);
+});
+
+// --- v8.2: Huber comparison, peer-odds AUC, bootstrap rank ranges ---------
+
+test('v8.2: the Huber comparison pins the robust size-curve fit', NEEDS_SEALED, () => {
+  const h = BOARD.audit.valuation.huber;
+  assert.ok(h, 'Huber comparison present');
+  assert.equal(h.k, 1.345, 'Huber tuning constant k = 1.345');
+  assert.ok(Math.abs(h.coefficient - -0.867) < 0.001, `Huber β ${h.coefficient}`);
+  assert.ok(Math.abs(h.rawSlope - -0.445) < 0.001, `Huber raw slope ${h.rawSlope}`);
+  assert.ok(Math.abs(h.rawIntercept - 6.376) < 0.001, `Huber raw intercept ${h.rawIntercept}`);
+  // Huber ties Test 1 and improves Test 2; the intercept is the same yMean.
+  assert.ok(Math.abs(h.test1Rmse - 2.091) < 0.001, `Huber Test 1 RMSE ${h.test1Rmse}`);
+  assert.ok(Math.abs(h.test2Rmse - 2.030) < 0.001, `Huber Test 2 RMSE ${h.test2Rmse}`);
+  assert.ok(Math.abs(h.test1Rmse - BOARD.audit.valuation.test1Rmse) < 0.001, 'Huber ties ridge on Test 1');
+  assert.ok(h.test2Rmse < BOARD.audit.valuation.test2Rmse, 'Huber improves Test 2');
+  assert.ok(Math.abs(h.intercept - BOARD.audit.valuation.intercept) < 1e-9, 'same intercept (same y)');
+  assert.ok(Math.abs(h.oofMedianResidual - 0.04) < 0.005, `Huber OOF median residual ${h.oofMedianResidual}`);
+  assert.ok(Math.abs(h.pi80Coverage - 0.797) < 0.01, `Huber 80% PI coverage ${h.pi80Coverage}`);
+  // The Huber board is nearly the headline board.
+  const hub = BOARD.audit.robustness.perturbations.find((p) => p.perturbation.includes('Huber robust regression'));
+  assert.ok(hub, 'Huber perturbation present');
+  assert.ok(Math.abs(hub.spearmanRho - 0.999) < 0.001, `Huber ρ ${hub.spearmanRho}`);
+  assert.equal(hub.top15Overlap, 14);
+  assert.equal(hub.top50Overlap, 49);
+  assert.ok(Math.abs(hub.medianEvUsd - 1555006) < 1, `Huber median EV ${hub.medianEvUsd}`);
+  assert.equal(hub.farmCount, 196);
+});
+
+test('v8.2: held-out ROC-AUCs for the peer odds', NEEDS_SEALED, () => {
+  const o = BOARD.audit.odds;
+  // The propensity discriminates tokenized from tokenless peers held out;
+  // the hazard score is lower by construction (a forward conditional
+  // probability: older tokenized rows score low on it).
+  assert.ok(Math.abs(o.aucTest1 - 0.761) < 0.001, `propensity AUC Test 1 ${o.aucTest1}`);
+  assert.ok(Math.abs(o.aucTest2 - 0.743) < 0.001, `propensity AUC Test 2 ${o.aucTest2}`);
+  assert.ok(Math.abs(o.aucHazardTest1 - 0.607) < 0.001, `hazard-score AUC Test 1 ${o.aucHazardTest1}`);
+  assert.ok(Math.abs(o.aucHazardTest2 - 0.581) < 0.001, `hazard-score AUC Test 2 ${o.aucHazardTest2}`);
+  assert.ok(o.aucHazardTest1 < o.aucTest1, 'the hazard score discriminates has_token worse than the propensity, by construction');
+  assert.ok(o.aucHazardTest2 < o.aucTest2);
+  assert.equal(o.aucN1, 758, 'Test 1 AUC covers all rows');
+  assert.equal(o.aucN2, 645, 'Test 2 AUC covers the dated rows only');
+  for (const a of [o.aucTest1, o.aucTest2, o.aucHazardTest1, o.aucHazardTest2]) {
+    assert.ok(a > 0.5 && a < 1, `AUC ${a} inside (0.5, 1)`);
+  }
+});
+
+test('v8.2: bootstrap rank ranges bracket every headline rank', NEEDS_SNAPSHOT, () => {
+  const boot = BOARD.audit.bootstrap;
+  assert.ok(boot, 'bootstrap report present');
+  assert.equal(boot.replicates, BOOTSTRAP_REPLICATES, '25 replicates scored');
+  assert.equal(boot.seed, BOOTSTRAP_SEED, 'fixed bootstrap seed');
+  for (const row of BOARD.rows) {
+    assert.ok(Number.isInteger(row.rankLo) && Number.isInteger(row.rankHi) && Number.isInteger(row.rankMedian), `${row.slug} integer ranks`);
+    assert.ok(row.rankLo >= 1 && row.rankHi <= BOARD.rows.length, `${row.slug} range inside 1..N`);
+    assert.ok(row.rankLo <= row.rank && row.rank <= row.rankHi, `${row.slug} range brackets the headline rank`);
+    assert.ok(row.rankMedian >= row.rankLo && row.rankMedian <= row.rankHi, `${row.slug} median inside its range`);
+  }
+  // The same snapshot rebuilt replays the same ranges.
+  const again = buildRadar(REAL);
+  assert.deepEqual(
+    BOARD.rows.map((r) => [r.rankLo, r.rankHi, r.rankMedian]),
+    again.rows.map((r) => [r.rankLo, r.rankHi, r.rankMedian]),
+    'bootstrap ranges are deterministic across builds',
+  );
+  assert.deepEqual(BOARD.audit.bootstrap, again.audit.bootstrap, 'bootstrap summary is deterministic');
+});
+
+test('v8.2: the bootstrap summary and top-5 ranges on the sealed snapshot', NEEDS_SEALED, () => {
+  const boot = BOARD.audit.bootstrap;
+  assert.equal(boot.medianWidth, 56, 'median range width 56 ranks');
+  assert.ok(Math.abs(boot.meanWidth - 62.46) < 0.01, `mean range width ${boot.meanWidth}`);
+  assert.equal(boot.top15MaxWidth, 197, 'widest top-15 range spans 197 ranks');
+  assert.equal(boot.top15WithinTop50, 14, '14 of the top 15 stay inside the top 50 in every replicate');
+  const expected = {
+    usdd: [1, 20, 1],
+    veda: [1, 10, 2],
+    'rocketswap-anubis-v2': [1, 13, 4],
+    'liquid-collective': [1, 9, 3],
+    'bittensor-dtao': [2, 199, 8],
+  };
+  for (const [slug, [lo, hi, median]] of Object.entries(expected)) {
+    const row = BOARD.rows.find((r) => r.slug === slug);
+    assert.ok(row, `${slug} ranked`);
+    assert.deepEqual([row.rankLo, row.rankHi, row.rankMedian], [lo, hi, median], `${slug} range #${lo}–#${hi} (median #${median})`);
+  }
 });

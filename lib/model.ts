@@ -158,6 +158,27 @@ export interface ValuationAudit {
   impliedR2: number;
   /** Per-category out-of-fold residual check, top 8 categories by peer count. */
   categoryResiduals: CategoryResidual[];
+  /** The Huber robust refit of the same target on the same peers (v8.2): the same gated term set, fitted by Huber IRLS instead of ridge. A comparison, not the headline — the headline stays the ridge fit. Null only when the Huber fit could not run. */
+  huber: HuberComparison | null;
+}
+
+/** The Huber robust comparison for Target 1 (v8.2): same peers, same gated terms, Huber IRLS (k = 1.345) instead of ridge. */
+export interface HuberComparison {
+  /** Huber tuning constant (the residual cutoff in robust standard deviations). */
+  k: number;
+  intercept: number; // mean ln(mcap/tvl), same y as the ridge fit
+  /** Standardized ln(TVL) coefficient (the only gated valuation term on this snapshot). */
+  coefficient: number;
+  /** The same coefficient in raw units: ln(mcap/TVL) = rawIntercept + rawSlope · ln(TVL). */
+  rawIntercept: number;
+  rawSlope: number;
+  /** Held-out RMSE on the same two gates as the ridge fit (same splits, same seed). */
+  test1Rmse: number;
+  test2Rmse: number;
+  /** Median out-of-fold log-residual under the Huber fit. */
+  oofMedianResidual: number;
+  /** Empirical 80% PI coverage out-of-fold under the Huber fit. */
+  pi80Coverage: number;
 }
 
 /** One category's out-of-fold valuation check (Target 1). */
@@ -199,6 +220,15 @@ export interface OddsAudit {
   cureCalibration: CureCalibration | null;
   coefficients: { group: string; coefficient: number }[];
   terms: TermAudit[];
+  /** Held-out ROC-AUC of the peer-odds propensity (the OOF logistic P(has_token)) against has_token, per gate (v8.2). The propensity is the model's own discrimination target: has_token is cross-sectional, not a 12-month launch outcome, so this measures how well the odds model separates tokenized from tokenless peers — not launch prediction. */
+  aucTest1: number;
+  aucTest2: number;
+  /** Held-out ROC-AUC of the headline P(launch) score itself (the 12-month hazard when used, else the propensity) against has_token, per gate (v8.2). Reported for completeness: the hazard is a forward conditional probability, so older tokenized rows score low on it by construction — expect it below the propensity AUC, and do not read it as launch prediction either. */
+  aucHazardTest1: number;
+  aucHazardTest2: number;
+  /** Out-of-fold rows the AUCs are computed over (Test 1: all rows; Test 2: dated rows only — the temporal splits drop undated rows). */
+  aucN1: number;
+  aucN2: number;
 }
 
 /** One age bucket of the cure calibration (temporal holdout, both directions). */
@@ -223,6 +253,8 @@ export interface ModelAudit {
   odds: OddsAudit;
   /** Rank-stability / sensitivity report (v8): the refit-on-642 sensitivity plus one perturbation per row. Null only when the report could not run. */
   robustness: RobustnessReport | null;
+  /** Bootstrap rank ranges (v8.2): seeded resamples of both training sets, refit with the headline's gated term sets, rescored over the ranked field. Null only when the report could not run. */
+  bootstrap: BootstrapReport | null;
   integrity: {
     snapshotProtocols: number;
     snapshotWatchlist: number;
@@ -258,6 +290,12 @@ export interface RadarRow extends BoardRow {
   chains: string[];
   listed_at: string | null;
   watchlist: boolean;
+  /** Bootstrap rank range (v8.2): the best (lowest) rank this row takes over the seeded bootstrap replicates. */
+  rankLo: number;
+  /** Bootstrap rank range (v8.2): the worst (highest) rank this row takes over the seeded bootstrap replicates. */
+  rankHi: number;
+  /** Bootstrap rank range (v8.2): the median rank this row takes over the seeded bootstrap replicates. */
+  rankMedian: number;
   /** Non-null only for a watchlist row that a set-aside rule would have caught: the coverage exemption kept it ranked. */
   coverageBadge: string | null;
   // v4 decomposition, carried in data.js only (never in board.json):
@@ -382,8 +420,31 @@ export interface RobustnessReport {
   hazardMonotonicity: { minDeltaF: number; nonPositiveCount: number; rowsChecked: number };
 }
 
+/** Bootstrap rank-range summary (v8.2). Per-row [rankLo, rankHi] live on the rows themselves; this is the board-level summary. */
+export interface BootstrapReport {
+  /** Replicates actually scored (fewer than requested only if a replicate's resample could not be fitted). */
+  replicates: number;
+  /** Fixed seed of the bootstrap PRNG (Mulberry32): the same snapshot replays the same ranges. */
+  seed: number;
+  /** Median rank-range width (rankHi − rankLo) over all ranked rows. */
+  medianWidth: number;
+  /** Mean rank-range width over all ranked rows. */
+  meanWidth: number;
+  /** Widest rank range among the headline top 15. */
+  top15MaxWidth: number;
+  /** Headline top-15 rows whose whole bootstrap range stays inside the top 50. */
+  top15WithinTop50: number;
+}
+
 const DAY_MS = 86_400_000;
 const SNAPSHOT_SEED = 20261114;
+
+/** Fixed seed for the v8.2 bootstrap rank ranges (Mulberry32): the same snapshot replays the same ranges. */
+export const BOOTSTRAP_SEED = 20261206;
+/** Bootstrap replicates for the v8.2 rank ranges. */
+export const BOOTSTRAP_REPLICATES = 25;
+/** Huber tuning constant for the v8.2 robust valuation comparison (the standard 1.345, for 95% efficiency at the normal). */
+export const HUBER_K = 1.345;
 
 /** Fixed-seed PRNG (Mulberry32): the only randomness in the model, and it is seeded. */
 export function mulberry32(seed: number): () => number {
@@ -905,6 +966,103 @@ export function predictRidge(fit: RidgeFit, x: number[]): number {
   return out;
 }
 
+/**
+ * Huber robust regression (v8.2): the same ridge problem as fitRidge, fitted
+ * by iteratively reweighted least squares with Huber weights
+ * w = min(1, k·s/|r|), s = 1.4826 × MAD of the residuals (floored away from
+ * zero). A peer whose log-residual is an outlier is down-weighted, never
+ * deleted, so the curve follows the typical peer rather than the right
+ * tail — the valuation target's residuals are heavy-tailed (RMSE above 2
+ * log points, Duan 12.22×), which is exactly the case Huber is built for.
+ * Same return shape as fitRidge (intercept, beta, mean, std, yMean), so
+ * predictRidge scores it and valuationCv can run it on the same splits.
+ * Deterministic: fixed starting point (the ridge fit), fixed iteration
+ * count, no randomness.
+ */
+export function fitHuber(X: number[][], y: number[], lambda = 1.0, k = HUBER_K): RidgeFit {
+  const n = y.length;
+  const d = X.length === 0 ? 0 : X[0].length;
+  if (n === 0 || d === 0) return fitRidge(X, y, lambda);
+  // Start from the ridge fit, then reweight. Standardization (mean/std)
+  // is the same as fitRidge's, so the two fits are directly comparable.
+  const mean = new Array<number>(d).fill(0);
+  const std = new Array<number>(d).fill(1);
+  for (let j = 0; j < d; j++) {
+    let s = 0;
+    for (let i = 0; i < n; i++) s += X[i][j];
+    mean[j] = s / n;
+    let v = 0;
+    for (let i = 0; i < n; i++) v += (X[i][j] - mean[j]) ** 2;
+    std[j] = Math.sqrt(v / n) || 1;
+  }
+  const yMean = y.reduce((a, b) => a + b, 0) / n;
+  const Xs = X.map((row) => row.map((v, j) => (v - mean[j]) / std[j]));
+  const yc = y.map((v) => v - yMean);
+  let beta = fitRidge(X, y, lambda).beta;
+  const solveWeighted = (weights: number[]): number[] => {
+    const A: number[][] = Array.from({ length: d }, () => new Array<number>(d).fill(0));
+    const b = new Array<number>(d).fill(0);
+    for (let i = 0; i < n; i++) {
+      const w = weights[i];
+      if (w === 0) continue;
+      for (let a = 0; a < d; a++) {
+        b[a] += w * Xs[i][a] * yc[i];
+        for (let c = 0; c < d; c++) A[a][c] += w * Xs[i][a] * Xs[i][c];
+      }
+    }
+    for (let j = 0; j < d; j++) A[j][j] += lambda;
+    return solveLinear(A, b);
+  };
+  for (let iter = 0; iter < 50; iter++) {
+    const residuals = Xs.map((xs, i) => yc[i] - xs.reduce((s, v, j) => s + beta[j] * v, 0));
+    const med = quantile([...residuals].sort((a, b) => a - b), 0.5);
+    const absDev = residuals.map((r) => Math.abs(r - med)).sort((a, b) => a - b);
+    const mad = quantile(absDev, 0.5);
+    // The robust scale: 1.4826 × MAD, floored so a degenerate (all-equal)
+    // residual set cannot divide by zero — with s floored, every weight
+    // is 1 and the step is the plain ridge step.
+    const s = Math.max(1.4826 * mad, 1e-6);
+    const cutoff = k * s;
+    const weights = residuals.map((r) => {
+      const a = Math.abs(r - med);
+      return a <= cutoff ? 1 : cutoff / a;
+    });
+    const next = solveWeighted(weights);
+    let maxChange = 0;
+    for (let j = 0; j < d; j++) maxChange = Math.max(maxChange, Math.abs(next[j] - beta[j]));
+    beta = next;
+    if (maxChange < 1e-10) break;
+  }
+  return { intercept: yMean, beta, mean, std, yMean };
+}
+
+/**
+ * ROC-AUC by the Mann-Whitney rank statistic, with average ranks for
+ * ties (a tied pair scores 0.5). Returns NaN when either class is absent.
+ * Deterministic: the sort is by predicted score with a byte-compare
+ * tie-break on the index, so equal scores always share the same rank.
+ */
+export function rocAuc(actual: number[], predicted: number[]): number {
+  const n = actual.length;
+  const nPos = actual.reduce((s, v) => s + (v === 1 ? 1 : 0), 0);
+  const nNeg = n - nPos;
+  if (nPos === 0 || nNeg === 0 || n === 0) return Number.NaN;
+  const order = actual.map((_, i) => i).sort((a, b) => predicted[a] - predicted[b] || a - b);
+  const ranks = new Array<number>(n).fill(0);
+  let i = 0;
+  while (i < n) {
+    let j = i;
+    while (j + 1 < n && predicted[order[j + 1]] === predicted[order[i]]) j++;
+    // Average rank of the tied block, 1-based.
+    const avgRank = (i + 1 + j + 1) / 2;
+    for (let t = i; t <= j; t++) ranks[order[t]] = avgRank;
+    i = j + 1;
+  }
+  let sumPosRanks = 0;
+  for (let idx = 0; idx < n; idx++) if (actual[idx] === 1) sumPosRanks += ranks[idx];
+  return (sumPosRanks - (nPos * (nPos + 1)) / 2) / (nPos * nNeg);
+}
+
 export interface LogisticFit {
   intercept: number;
   beta: number[];
@@ -1245,6 +1403,51 @@ const brier = (actual: number[], predicted: number[]): number => {
 };
 
 /**
+ * Stratified 5-fold buckets for the valuation target: rows sorted by y,
+ * cut into blocks of ~n/5, seeded shuffle inside each block, dealt
+ * round-robin so every fold sees every y-range. The same construction
+ * valuationCv, gateValuation's out-of-fold loop and the Huber comparison
+ * all use, so the ridge and Huber fits are scored on identical splits.
+ */
+export function valuationFoldBuckets(rows: Protocol[], y: number[]): number[][] {
+  const keyed = rows.map((_, i) => i).sort((a, b) => y[a] - y[b]);
+  const buckets: number[][] = Array.from({ length: 5 }, () => []);
+  const rng = mulberry32(SNAPSHOT_SEED);
+  const block = Math.max(1, Math.ceil(keyed.length / 5));
+  for (let start = 0; start < keyed.length; start += block) {
+    const chunk = keyed.slice(start, start + block);
+    for (let i = chunk.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [chunk[i], chunk[j]] = [chunk[j], chunk[i]];
+    }
+    chunk.forEach((idx, k) => buckets[(Math.floor(start / block) + k) % 5].push(idx));
+  }
+  return buckets;
+}
+
+/**
+ * Stratified 5-fold buckets for the odds target: the two has_token strata
+ * shuffled separately (seeded) and dealt round-robin. The same
+ * construction oddsCv, gateOdds' out-of-fold loop and the AUC computation
+ * all use, so every held-out number for Target 2 comes from identical folds.
+ */
+export function oddsFoldBuckets(rows: Protocol[], y: number[]): number[][] {
+  const rng = mulberry32(SNAPSHOT_SEED);
+  const strata: number[][] = [[], []];
+  rows.forEach((_, i) => strata[y[i]].push(i));
+  const buckets: number[][] = Array.from({ length: 5 }, () => []);
+  for (const stratum of strata) {
+    const shuffled = [...stratum];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    shuffled.forEach((idx, k) => buckets[k % 5].push(idx));
+  }
+  return buckets;
+}
+
+/**
  * Score a candidate feature set for the valuation target on both out-of-sample
  * tests. Returns NaN for a test that cannot run (too few rows), so the
  * caller can treat it as "no evidence" rather than a pass.
@@ -1259,6 +1462,7 @@ export function valuationCv(
   asOf: string,
   groups: FeatureGroup[],
   opts: GateOptions = {},
+  fitFn: (X: number[][], y: number[], lambda?: number) => RidgeFit = fitRidge,
 ): { test1: number; test2: number } {
   const y = rows.map((p) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd)));
   const targetOf = (p: Protocol) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd));
@@ -1270,7 +1474,7 @@ export function valuationCv(
   const fitPredict = (trainIdx: number[], testIdx: number[]): { actual: number[]; predicted: number[] } => {
     const train = trainIdx.map((i) => rows[i]);
     const ctx = buildFoldContext(train, asOf, targetOf, chainKeysOf);
-    const fit = fitRidge(trainIdx.map((i) => designRow(rows[i], groups, ctx)), trainIdx.map((i) => y[i]));
+    const fit = fitFn(trainIdx.map((i) => designRow(rows[i], groups, ctx)), trainIdx.map((i) => y[i]));
     return {
       actual: testIdx.map((i) => y[i]),
       predicted: testIdx.map((i) => predictRidge(fit, designRow(rows[i], groups, ctx))),
@@ -1278,18 +1482,7 @@ export function valuationCv(
   };
   // Test 1: stratified 5-fold on y (quantile blocks, seeded shuffle inside
   // each block, dealt round-robin so every fold sees every y-range).
-  const keyed = rows.map((_, i) => i).sort((a, b) => y[a] - y[b]);
-  const buckets: number[][] = Array.from({ length: 5 }, () => []);
-  const rng = mulberry32(SNAPSHOT_SEED);
-  const block = Math.max(1, Math.ceil(keyed.length / 5));
-  for (let start = 0; start < keyed.length; start += block) {
-    const chunk = keyed.slice(start, start + block);
-    for (let i = chunk.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [chunk[i], chunk[j]] = [chunk[j], chunk[i]];
-    }
-    chunk.forEach((idx, k) => buckets[(Math.floor(start / block) + k) % 5].push(idx));
-  }
+  const buckets = valuationFoldBuckets(rows, y);
   const splits1: Split[] = buckets.map((test, f) => ({
     train: buckets.flatMap((b, i) => (i === f ? [] : b)),
     test,
@@ -1306,6 +1499,34 @@ export function valuationCv(
   const t2 = t2parts.filter((r) => r.actual.length > 0);
   const test2 = t2.length === 0 ? Number.NaN : rmse(t2.flatMap((r) => r.actual), t2.flatMap((r) => r.predicted));
   return { test1, test2 };
+}
+
+/**
+ * Out-of-fold predictions for the valuation target on the Test 1 folds,
+ * under any fit function (ridge or Huber): one prediction per row, from
+ * the fold that held it out. The caller derives residuals, the median
+ * residual and the 80% PI coverage from these — the same folds the
+ * headline's out-of-fold diagnostics use.
+ */
+export function valuationOof(
+  rows: Protocol[],
+  asOf: string,
+  groups: FeatureGroup[],
+  fitFn: (X: number[][], y: number[], lambda?: number) => RidgeFit = fitRidge,
+): { actual: number[]; predicted: number[] } {
+  const y = rows.map((p) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd)));
+  const targetOf = (p: Protocol) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd));
+  const chainKeysOf = (p: Protocol) => p.chains;
+  const buckets = valuationFoldBuckets(rows, y);
+  const predicted = new Array<number>(rows.length).fill(Number.NaN);
+  buckets.forEach((test, f) => {
+    const trainIdx = buckets.flatMap((b, i) => (i === f ? [] : b));
+    if (test.length === 0 || trainIdx.length === 0) return;
+    const trainCtx = buildFoldContext(trainIdx.map((i) => rows[i]), asOf, targetOf, chainKeysOf);
+    const foldFit = fitFn(trainIdx.map((i) => designRow(rows[i], groups, trainCtx)), trainIdx.map((i) => y[i]));
+    for (const i of test) predicted[i] = predictRidge(foldFit, designRow(rows[i], groups, trainCtx));
+  });
+  return { actual: y, predicted };
 }
 
 /** Same dual-test scoring for the odds target (log-loss + Brier, averaged). */
@@ -1332,18 +1553,7 @@ export function oddsCv(
     };
   };
   // Test 1: stratified 5-fold on has_token (two strata, seeded shuffle).
-  const rng = mulberry32(SNAPSHOT_SEED);
-  const strata: number[][] = [[], []];
-  rows.forEach((_, i) => strata[y[i]].push(i));
-  const buckets: number[][] = Array.from({ length: 5 }, () => []);
-  for (const stratum of strata) {
-    const shuffled = [...stratum];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
-    shuffled.forEach((idx, k) => buckets[k % 5].push(idx));
-  }
+  const buckets = oddsFoldBuckets(rows, y);
   const splits1: Split[] = buckets.map((test, f) => ({
     train: buckets.flatMap((b, i) => (i === f ? [] : b)),
     test,
@@ -1495,6 +1705,7 @@ export function gateValuation(rows: Protocol[], asOf: string, opts: GateOptions 
     pi80Coverage: Number.NaN,
     impliedR2: Number.NaN,
     categoryResiduals: [],
+    huber: null,
   });
   if (n < 10) {
     // Too little training data for a fitted model: intercept-only, every
@@ -1582,30 +1793,13 @@ export function gateValuation(rows: Protocol[], asOf: string, opts: GateOptions 
   // smearing factor and the 80% prediction interval.
   const ctx = buildFoldContext(rows, asOf, (p) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd)), (p) => p.chains);
   const fit = fitRidge(rows.map((p) => designRow(p, current, ctx)), y);
-  const keyed = rows.map((_, i) => i).sort((a, b) => y[a] - y[b]);
-  const buckets: number[][] = Array.from({ length: 5 }, () => []);
-  const rng = mulberry32(SNAPSHOT_SEED);
-  const block = Math.max(1, Math.ceil(keyed.length / 5));
-  for (let start = 0; start < keyed.length; start += block) {
-    const chunk = keyed.slice(start, start + block);
-    for (let i = chunk.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [chunk[i], chunk[j]] = [chunk[j], chunk[i]];
-    }
-    chunk.forEach((idx, k) => buckets[(Math.floor(start / block) + k) % 5].push(idx));
-  }
+  const oof = valuationOof(rows, asOf, current);
   const oofResiduals: number[] = [];
   const oofPred: number[] = new Array<number>(n).fill(Number.NaN);
-  buckets.forEach((test, f) => {
-    const trainIdx = buckets.flatMap((b, i) => (i === f ? [] : b));
-    if (test.length === 0 || trainIdx.length === 0) return;
-    const trainCtx = buildFoldContext(trainIdx.map((i) => rows[i]), asOf, (p) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd)), (p) => p.chains);
-    const foldFit = fitRidge(trainIdx.map((i) => designRow(rows[i], current, trainCtx)), trainIdx.map((i) => y[i]));
-    for (const i of test) {
-      const pred = predictRidge(foldFit, designRow(rows[i], current, trainCtx));
-      oofPred[i] = pred;
-      oofResiduals.push(y[i] - pred);
-    }
+  oof.actual.forEach((actual, i) => {
+    if (!Number.isFinite(oof.predicted[i])) return;
+    oofPred[i] = oof.predicted[i];
+    oofResiduals.push(actual - oof.predicted[i]);
   });
   const smearing = oofResiduals.length === 0 ? 1 : oofResiduals.reduce((s, r) => s + Math.exp(r), 0) / oofResiduals.length;
   const sortedRes = [...oofResiduals].sort((a, b) => a - b);
@@ -1650,6 +1844,57 @@ export function gateValuation(rows: Protocol[], asOf: string, opts: GateOptions 
       .sort((a, b) => b.n - a.n || (a.category < b.category ? -1 : 1))
       .slice(0, 8);
   })();
+  // --- v8.2: the Huber robust comparison. The same peers, the same gated
+  // term set, the same two gates (identical splits — valuationCv rebuilds
+  // them from the same seed), fitted by Huber IRLS instead of ridge. The
+  // headline stays the ridge fit: this is the comparison the README and
+  // the audit panel report, so a reader can see whether down-weighting
+  // the heavy right tail would have changed anything.
+  const huberFit = fitHuber(
+    rows.map((p) => designRow(p, current, ctx)),
+    y,
+  );
+  const huberCv = valuationCv(rows, asOf, current, opts, fitHuber);
+  const huberOof = valuationOof(rows, asOf, current, fitHuber);
+  const huberResiduals: number[] = [];
+  huberOof.actual.forEach((actual, i) => {
+    if (Number.isFinite(huberOof.predicted[i])) huberResiduals.push(actual - huberOof.predicted[i]);
+  });
+  const huberSortedRes = [...huberResiduals].sort((a, b) => a - b);
+  const huberPi80Lo = huberSortedRes.length === 0 ? 0 : quantile(huberSortedRes, 0.1);
+  const huberPi80Hi = huberSortedRes.length === 0 ? 0 : quantile(huberSortedRes, 0.9);
+  const huberLnTvlBeta = (() => {
+    if (!current.includes('ln_tvl')) return Number.NaN;
+    let offset = 0;
+    for (const g of FEATURE_GROUPS) {
+      if (g === 'ln_tvl') break;
+      if (current.includes(g)) offset += groupColumns(rows[0], g, ctx).length;
+    }
+    const cols = groupColumns(rows[0], 'ln_tvl', ctx).length;
+    return huberFit.beta.slice(offset, offset + cols).reduce((a, b) => a + b, 0);
+  })();
+  // The raw equation only exists when ln(TVL) is the sole kept term:
+  // y = intercept + beta·(lnTVL − mean)/std, so the raw slope is
+  // beta/std and the raw intercept absorbs the centering.
+  const huberSingleTerm = current.length === 1 && current[0] === 'ln_tvl';
+  const huberRawSlope = huberSingleTerm ? huberLnTvlBeta / (huberFit.std[0] || 1) : Number.NaN;
+  const huberRawIntercept = huberSingleTerm
+    ? huberFit.intercept - (huberLnTvlBeta * huberFit.mean[0]) / (huberFit.std[0] || 1)
+    : Number.NaN;
+  const huber: HuberComparison = {
+    k: HUBER_K,
+    intercept: huberFit.intercept,
+    coefficient: huberLnTvlBeta,
+    rawIntercept: huberRawIntercept,
+    rawSlope: huberRawSlope,
+    test1Rmse: huberCv.test1,
+    test2Rmse: huberCv.test2,
+    oofMedianResidual: huberSortedRes.length === 0 ? Number.NaN : quantile(huberSortedRes, 0.5),
+    pi80Coverage:
+      huberResiduals.length === 0
+        ? Number.NaN
+        : huberResiduals.filter((r) => r >= huberPi80Lo && r <= huberPi80Hi).length / huberResiduals.length,
+  };
   // NOTE on the point estimate: the design spec allows the median
   // exp(y_hat) or Duan smearing. With out-of-fold residual RMSE above 2
   // log points the Duan factor is ~12x — the right tail of the residual
@@ -1692,6 +1937,7 @@ export function gateValuation(rows: Protocol[], asOf: string, opts: GateOptions 
       pi80Coverage,
       impliedR2,
       categoryResiduals,
+      huber,
     },
   };
 }
@@ -1706,6 +1952,34 @@ export interface OddsModel {
   curePlateauN: number;
   curePlateauTokenized: number;
   audit: OddsAudit;
+}
+
+/**
+ * The headline P(launch) score for one protocol under a given fitted odds
+ * model (v8.2): the 12-month conditional hazard when the age term is used
+ * with a positive slope, else the logistic propensity — exactly the
+ * scoring path scoreProtocol applies, factored out so the held-out AUC
+ * computation in gateOdds can score held-out rows with their fold's fit.
+ * logisticFAtAge is defined below; as a function declaration it hoists.
+ */
+export function launchScoreFromFit(
+  p: Protocol,
+  groups: FeatureGroup[],
+  ctx: FoldContext,
+  fit: LogisticFit,
+  asOf: string,
+  hazardUsed: boolean,
+): number {
+  const propensity = predictLogistic(fit, designRow(p, groups, ctx));
+  if (!hazardUsed) return propensity;
+  const days = ageDays(asOf, p.listed_at);
+  const age = days === null ? Math.max(1, ctx.ageFloorDays) : Math.max(1, days);
+  const foldModel = { groups, ctx, fit } as OddsModel;
+  const fT = logisticFAtAge(p, foldModel, asOf, age);
+  const fT365 = logisticFAtAge(p, foldModel, asOf, age + 365);
+  const hazard = conditionalHazard(fT, fT365, 1);
+  if (!Number.isFinite(hazard)) return 0.01;
+  return clamp(hazard, 0.01, 0.95);
 }
 
 export function gateOdds(rows: Protocol[], asOf: string, opts: GateOptions = {}): OddsModel {
@@ -1747,6 +2021,12 @@ export function gateOdds(rows: Protocol[], asOf: string, opts: GateOptions = {})
       test2Baseline: Number.NaN,
       reason,
     })),
+    aucTest1: Number.NaN,
+    aucTest2: Number.NaN,
+    aucHazardTest1: Number.NaN,
+    aucHazardTest2: Number.NaN,
+    aucN1: 0,
+    aucN2: 0,
   });
   const singleClass = y.every((v) => v === y[0]);
   if (n < 20 || singleClass) {
@@ -1844,43 +2124,11 @@ export function gateOdds(rows: Protocol[], asOf: string, opts: GateOptions = {})
   const fit = fitLogistic(rows.map((p) => designRow(p, current, ctx)), y);
   // Cure calibration on the temporal holdout, with the gated term set.
   const calibration = cureCalibration(rows, asOf, current, opts);
-  // Out-of-fold predictions for the calibration check (ECE, 10 bins).
-  const rng = mulberry32(SNAPSHOT_SEED);
-  const strata: number[][] = [[], []];
-  rows.forEach((_, i) => strata[y[i]].push(i));
-  const buckets: number[][] = Array.from({ length: 5 }, () => []);
-  for (const stratum of strata) {
-    const shuffled = [...stratum];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
-    shuffled.forEach((idx, k) => buckets[k % 5].push(idx));
-  }
-  const oofP = new Array<number>(n).fill(Number.NaN);
-  buckets.forEach((test, f) => {
-    const trainIdx = buckets.flatMap((b, i) => (i === f ? [] : b));
-    if (test.length === 0 || trainIdx.length === 0) return;
-    const trainCtx = buildFoldContext(trainIdx.map((i) => rows[i]), asOf, (p) => (recordsToken(p) ? 1 : 0), (p) => p.chains);
-    const foldFit = fitLogistic(trainIdx.map((i) => designRow(rows[i], current, trainCtx)), trainIdx.map((i) => y[i]));
-    for (const i of test) oofP[i] = predictLogistic(foldFit, designRow(rows[i], current, trainCtx));
-  });
-  let ece = 0;
-  let eceN = 0;
-  for (let bin = 0; bin < 10; bin++) {
-    const lo = bin / 10;
-    const hi = (bin + 1) / 10;
-    const members = oofP.map((p, i) => ({ p, y: y[i] })).filter((m) => Number.isFinite(m.p) && m.p >= lo && (bin === 9 ? m.p <= hi : m.p < hi));
-    if (members.length === 0) continue;
-    const meanP = members.reduce((s, m) => s + m.p, 0) / members.length;
-    const meanY = members.reduce((s, m) => s + m.y, 0) / members.length;
-    ece += (members.length / n) * Math.abs(meanP - meanY);
-    eceN += members.length;
-  }
-  if (eceN === 0) ece = Number.NaN;
   // The age slope, for the hazard decision: the standardized beta on the
   // ln(age) column (the first column of the age group), rescaled to raw
-  // log-age units so its sign is what matters, not its scale.
+  // log-age units so its sign is what matters, not its scale. Decided
+  // here, before the out-of-fold loops, because the held-out P(launch)
+  // scores below need the same decision the deployed model uses.
   let ageSlope: number | null = null;
   let ageBetas: { lnAge: number; lnAgeSq: number; missingAge: number } | null = null;
   if (current.includes('age')) {
@@ -1899,6 +2147,70 @@ export function gateOdds(rows: Protocol[], asOf: string, opts: GateOptions = {})
     ageBetas = { lnAge: fit.beta[offset], lnAgeSq: fit.beta[offset + 1], missingAge: fit.beta[offset + 2] };
   }
   const hazardUsed = ageSlope !== null && ageSlope > 0;
+  // Out-of-fold predictions for the calibration check (ECE, 10 bins) and
+  // the v8.2 held-out ROC-AUCs: for every held-out row, the fold's
+  // propensity P(has_token) and the fold's headline P(launch) score (the
+  // 12-month hazard when used, else the propensity) — the same scoring
+  // path scoreProtocol applies, with the fold's fit in place of the
+  // full fit. Test 1 is the stratified 5-fold; Test 2 is the temporal
+  // cohort holdout in both directions (dated rows only — the temporal
+  // splits drop undated rows).
+  const buckets = oddsFoldBuckets(rows, y);
+  const oofP = new Array<number>(n).fill(Number.NaN);
+  const oofHazard = new Array<number>(n).fill(Number.NaN);
+  buckets.forEach((test, f) => {
+    const trainIdx = buckets.flatMap((b, i) => (i === f ? [] : b));
+    if (test.length === 0 || trainIdx.length === 0) return;
+    const trainCtx = buildFoldContext(trainIdx.map((i) => rows[i]), asOf, (p) => (recordsToken(p) ? 1 : 0), (p) => p.chains);
+    const foldFit = fitLogistic(trainIdx.map((i) => designRow(rows[i], current, trainCtx)), trainIdx.map((i) => y[i]));
+    for (const i of test) {
+      oofP[i] = predictLogistic(foldFit, designRow(rows[i], current, trainCtx));
+      oofHazard[i] = launchScoreFromFit(rows[i], current, trainCtx, foldFit, asOf, hazardUsed);
+    }
+  });
+  const dateOf = (p: Protocol) => {
+    const d = ageDays(asOf, p.listed_at);
+    return d === null ? null : Date.parse(asOf) - d * DAY_MS;
+  };
+  const oofP2: number[] = [];
+  const oofHazard2: number[] = [];
+  const oofY2: number[] = [];
+  for (const split of temporalSplits(rows, dateOf, opts.temporalCut ?? 0.65)) {
+    if (split.train.length === 0 || split.test.length === 0) continue;
+    const trainCtx = buildFoldContext(split.train.map((i) => rows[i]), asOf, (p) => (recordsToken(p) ? 1 : 0), (p) => p.chains);
+    const foldFit = fitLogistic(split.train.map((i) => designRow(rows[i], current, trainCtx)), split.train.map((i) => y[i]));
+    for (const i of split.test) {
+      oofP2.push(predictLogistic(foldFit, designRow(rows[i], current, trainCtx)));
+      oofHazard2.push(launchScoreFromFit(rows[i], current, trainCtx, foldFit, asOf, hazardUsed));
+      oofY2.push(y[i]);
+    }
+  }
+  const oofY1: number[] = [];
+  const oofP1: number[] = [];
+  const oofHazard1: number[] = [];
+  oofP.forEach((p, i) => {
+    if (!Number.isFinite(p)) return;
+    oofY1.push(y[i]);
+    oofP1.push(p);
+    oofHazard1.push(oofHazard[i]);
+  });
+  const aucTest1 = rocAuc(oofY1, oofP1);
+  const aucTest2 = rocAuc(oofY2, oofP2);
+  const aucHazardTest1 = rocAuc(oofY1, oofHazard1);
+  const aucHazardTest2 = rocAuc(oofY2, oofHazard2);
+  let ece = 0;
+  let eceN = 0;
+  for (let bin = 0; bin < 10; bin++) {
+    const lo = bin / 10;
+    const hi = (bin + 1) / 10;
+    const members = oofP.map((p, i) => ({ p, y: y[i] })).filter((m) => Number.isFinite(m.p) && m.p >= lo && (bin === 9 ? m.p <= hi : m.p < hi));
+    if (members.length === 0) continue;
+    const meanP = members.reduce((s, m) => s + m.p, 0) / members.length;
+    const meanY = members.reduce((s, m) => s + m.y, 0) / members.length;
+    ece += (members.length / n) * Math.abs(meanP - meanY);
+    eceN += members.length;
+  }
+  if (eceN === 0) ece = Number.NaN;
   const coefficients = FEATURE_GROUPS.filter((g) => current.includes(g)).map((group) => {
     let offset = 0;
     for (const g of FEATURE_GROUPS) {
@@ -1941,6 +2253,12 @@ export function gateOdds(rows: Protocol[], asOf: string, opts: GateOptions = {})
       cureCalibration: calibration,
       coefficients,
       terms: termAudits,
+      aucTest1,
+      aucTest2,
+      aucHazardTest1,
+      aucHazardTest2,
+      aucN1: oofY1.length,
+      aucN2: oofY2.length,
     },
   };
 }
@@ -2689,6 +3007,12 @@ export function buildBoard(snapshot: Snapshot, valuation: ValuationModel, odds: 
       chains: p.chains,
       listed_at: p.listed_at,
       watchlist: watch.has(p.slug),
+      // Bootstrap rank ranges are filled by buildRadar (which owns the
+      // headline ranks the bootstrap compares against); a bare buildBoard
+      // reports the degenerate range — the row's own rank.
+      rankLo: rank,
+      rankHi: rank,
+      rankMedian: rank,
       coverageBadge,
       p_launch: s.pLaunch,
       p_launch_cured: s.pLaunchCured,
@@ -2819,6 +3143,36 @@ function sensitivityRow(
   };
 }
 
+/**
+ * The hazard decision for a refit odds model (v8.2): the fitted ln(age)
+ * slope, rescaled to raw log-age units, and the three separate age betas.
+ * A refit must re-derive the decision from its own fit: the headline's
+ * hazardUsed follows the sign of the raw ln(age) slope, and a refit that
+ * flipped that sign would otherwise keep scoring on the hazard path with
+ * a falling curve (QC round 2, finding F15). The bootstrap replicates and
+ * the λ perturbations both use this; sampleRow is any row of the refit's
+ * training set (only its group columns' layout is read).
+ */
+export function hazardDecisionFromFit(
+  fit: LogisticFit,
+  groups: FeatureGroup[],
+  ctx: FoldContext,
+  sampleRow: Protocol,
+): { hazardUsed: boolean; ageSlope: number | null; ageBetas: { lnAge: number; lnAgeSq: number; missingAge: number } | null } {
+  if (!groups.includes('age')) return { hazardUsed: false, ageSlope: null, ageBetas: null };
+  let offset = 0;
+  for (const g of FEATURE_GROUPS) {
+    if (g === 'age') break;
+    if (groups.includes(g)) offset += groupColumns(sampleRow, g, ctx).length;
+  }
+  const ageSlope = fit.beta[offset] / (fit.std[offset] || 1);
+  return {
+    hazardUsed: ageSlope > 0,
+    ageSlope,
+    ageBetas: { lnAge: fit.beta[offset], lnAgeSq: fit.beta[offset + 1], missingAge: fit.beta[offset + 2] },
+  };
+}
+
 /** Refit both models with a different L2 penalty, keeping the headline's gated term sets. */
 function refitWithLambda(
   snapshot: Snapshot,
@@ -2842,26 +3196,10 @@ function refitWithLambda(
     snapshot.protocols.map(oddsTarget),
     lambda,
   );
-  // The refit must re-derive the hazard decision from its own fit: the
-  // headline's hazardUsed follows the sign of the raw ln(age) slope, and
-  // a refit that flipped that sign would otherwise keep scoring on the
-  // hazard path with a falling curve (QC round 2, finding F15).
-  let refitHazardUsed = odds.hazardUsed;
-  let refitAgeSlope = odds.ageSlope;
-  let refitAgeBetas = odds.ageBetas;
-  if (odds.groups.includes('age')) {
-    let offset = 0;
-    for (const g of FEATURE_GROUPS) {
-      if (g === 'age') break;
-      if (odds.groups.includes(g)) offset += groupColumns(snapshot.protocols[0], g, oddsCtx).length;
-    }
-    refitAgeSlope = oddsFit.beta[offset] / (oddsFit.std[offset] || 1);
-    refitAgeBetas = { lnAge: oddsFit.beta[offset], lnAgeSq: oddsFit.beta[offset + 1], missingAge: oddsFit.beta[offset + 2] };
-    refitHazardUsed = refitAgeSlope > 0;
-  }
+  const decision = hazardDecisionFromFit(oddsFit, odds.groups, oddsCtx, snapshot.protocols[0]);
   return {
     valuation: { ...valuation, ctx: valCtx, fit: valFit },
-    odds: { ...odds, ctx: oddsCtx, fit: oddsFit, hazardUsed: refitHazardUsed, ageSlope: refitAgeSlope, ageBetas: refitAgeBetas },
+    odds: { ...odds, ctx: oddsCtx, fit: oddsFit, hazardUsed: decision.hazardUsed, ageSlope: decision.ageSlope, ageBetas: decision.ageBetas },
   };
 }
 
@@ -2944,6 +3282,26 @@ export function computeRobustness(
         headline,
         scoreFieldBoard(field, refit.valuation, refit.odds, asOf),
         'Same gated term sets, only the L2 penalty changes.',
+      ),
+    );
+  }
+  // v8.2: Huber robust regression (k = 1.345) for the Target 1 valuation —
+  // the same gated term set and the same peers, fitted by Huber IRLS
+  // instead of ridge, so the right-tail peers are down-weighted rather
+  // than deleted. P(launch) is unchanged; only V_hat moves.
+  {
+    const valTrain = snapshot.protocols.filter((p) => recordsToken(p) && p.mcap_usd !== null && p.mcap_usd > 0);
+    const valTarget = (p: Protocol) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd));
+    const huberFit = fitHuber(
+      valTrain.map((p) => designRow(p, valuation.groups, valuation.ctx)),
+      valTrain.map(valTarget),
+    );
+    perturbations.push(
+      sensitivityRow(
+        'Huber robust regression (k = 1.345) for Target 1 valuation',
+        headline,
+        scoreFieldBoard(field, { ...valuation, fit: huberFit }, odds, asOf),
+        `Same gated term set and peers as the headline ridge fit; only the valuation fit changes. Held-out RMSE ${valuation.audit.huber === null ? 'n/a' : `${valuation.audit.huber.test1Rmse.toFixed(3)} / ${valuation.audit.huber.test2Rmse.toFixed(3)}`} vs ridge ${valuation.audit.test1Rmse.toFixed(3)} / ${valuation.audit.test2Rmse.toFixed(3)} (Test 1 / Test 2).`,
       ),
     );
   }
@@ -3055,6 +3413,107 @@ export function computeRobustness(
   };
 }
 
+/** One row's bootstrap rank range (v8.2): best / worst / median rank over the seeded replicates. */
+export interface BootstrapRankRange {
+  lo: number;
+  hi: number;
+  median: number;
+}
+
+/**
+ * Bootstrap rank ranges (v8.2): resample BOTH training sets with
+ * replacement — the 128 valuation peers and all 758 odds rows — refit both
+ * models with the headline's gated term sets (no re-gating per replicate:
+ * the term sets are the headline's, held fixed, so the ranges measure
+ * sampling variation of the fits, not term-selection churn), rescore the
+ * ranked field, and record each row's rank across replicates. One fixed
+ * seed (BOOTSTRAP_SEED) drives every resample, so the same snapshot
+ * replays the same ranges; no wall clock, no unseeded randomness. A
+ * replicate whose resample loses a class (or is too small to fit) is
+ * skipped rather than scored — essentially impossible at n = 758, base
+ * rate 0.55, but the guard keeps the function total on small fixtures.
+ * The headline board never changes: these are ranges around it.
+ */
+export function computeBootstrapRanges(
+  snapshot: Snapshot,
+  valuation: ValuationModel,
+  odds: OddsModel,
+  field: Protocol[],
+  headlineRankBySlug: Map<string, number>,
+  replicates: number = BOOTSTRAP_REPLICATES,
+): { ranges: Map<string, BootstrapRankRange>; report: BootstrapReport } {
+  const asOf = snapshot.as_of;
+  const valTrain = snapshot.protocols.filter((p) => recordsToken(p) && p.mcap_usd !== null && p.mcap_usd > 0);
+  const valTarget = (p: Protocol) => Math.log((p.mcap_usd as number) / Math.max(1, p.tvl_usd));
+  const oddsTarget = (p: Protocol) => (recordsToken(p) ? 1 : 0);
+  const rng = mulberry32(BOOTSTRAP_SEED);
+  const sampleWithReplacement = <T,>(arr: T[]): T[] => {
+    const out: T[] = [];
+    for (let i = 0; i < arr.length; i++) out.push(arr[Math.floor(rng() * arr.length)]);
+    return out;
+  };
+  const ranksBySlug = new Map<string, number[]>();
+  for (const p of field) ranksBySlug.set(p.slug, []);
+  let scored = 0;
+  for (let b = 0; b < replicates; b++) {
+    const valSample = sampleWithReplacement(valTrain);
+    const oddsSample = sampleWithReplacement(snapshot.protocols);
+    if (valSample.length < 10 || oddsSample.length === 0) continue;
+    if (oddsSample.every((p) => recordsToken(p)) || oddsSample.every((p) => !recordsToken(p))) continue;
+    const valCtx = buildFoldContext(valSample, asOf, valTarget, (p) => p.chains);
+    const valFit = fitRidge(
+      valSample.map((p) => designRow(p, valuation.groups, valCtx)),
+      valSample.map(valTarget),
+    );
+    const oddsCtx = buildFoldContext(oddsSample, asOf, oddsTarget, (p) => p.chains);
+    const oddsFit = fitLogistic(
+      oddsSample.map((p) => designRow(p, odds.groups, oddsCtx)),
+      oddsSample.map(oddsTarget),
+    );
+    const decision = hazardDecisionFromFit(oddsFit, odds.groups, oddsCtx, oddsSample[0]);
+    const board = scoreFieldBoard(
+      field,
+      { ...valuation, ctx: valCtx, fit: valFit },
+      { ...odds, ctx: oddsCtx, fit: oddsFit, hazardUsed: decision.hazardUsed, ageSlope: decision.ageSlope, ageBetas: decision.ageBetas },
+      asOf,
+    );
+    scored += 1;
+    for (const [slug, rank] of board.rankBySlug) ranksBySlug.get(slug)?.push(rank);
+  }
+  const ranges = new Map<string, BootstrapRankRange>();
+  const widths: number[] = [];
+  let top15MaxWidth = 0;
+  let top15WithinTop50 = 0;
+  for (const p of field) {
+    const headlineRank = headlineRankBySlug.get(p.slug) ?? 0;
+    const recorded = (ranksBySlug.get(p.slug) ?? []).sort((a, b) => a - b);
+    const range: BootstrapRankRange =
+      recorded.length === 0
+        ? { lo: headlineRank, hi: headlineRank, median: headlineRank }
+        : {
+            lo: recorded[0],
+            hi: recorded[recorded.length - 1],
+            median: quantile(recorded, 0.5),
+          };
+    ranges.set(p.slug, range);
+    widths.push(range.hi - range.lo);
+    if (headlineRank >= 1 && headlineRank <= 15) {
+      if (range.hi - range.lo > top15MaxWidth) top15MaxWidth = range.hi - range.lo;
+      if (range.hi <= 50) top15WithinTop50 += 1;
+    }
+  }
+  const sortedWidths = [...widths].sort((a, b) => a - b);
+  const report: BootstrapReport = {
+    replicates: scored,
+    seed: BOOTSTRAP_SEED,
+    medianWidth: sortedWidths.length === 0 ? 0 : quantile(sortedWidths, 0.5),
+    meanWidth: widths.length === 0 ? 0 : widths.reduce((a, b) => a + b, 0) / widths.length,
+    top15MaxWidth,
+    top15WithinTop50,
+  };
+  return { ranges, report };
+}
+
 /** Protocols whose token already trades, set aside: the board's control group. */
 export function liveSetAside(snapshot: Snapshot): LiveRow[] {
   return snapshot.protocols
@@ -3091,6 +3550,32 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
   const valuation = gateValuation(valuationTrain, snapshot.as_of);
   const odds = gateOdds(snapshot.protocols, snapshot.as_of);
   const rows = buildBoard(snapshot, valuation, odds);
+  // v8.2 bootstrap rank ranges: resample both training sets, refit with
+  // the headline's gated term sets, rescore the ranked field. The field
+  // is the same recordsNoToken set minus the two audited set-asides that
+  // buildBoard ranks.
+  const inheritedForBootstrap = inheritedTokenRows(snapshot);
+  const inheritedSlugsForBootstrap = new Set(inheritedForBootstrap.map((r) => r.slug));
+  const structuralForBootstrap = structuralBucketRows(snapshot, inheritedSlugsForBootstrap);
+  const structuralSlugsForBootstrap = new Set(structuralForBootstrap.map((r) => r.slug));
+  const bootstrapField = snapshot.protocols.filter(
+    (p) => recordsNoToken(p) && !inheritedSlugsForBootstrap.has(p.slug) && !structuralSlugsForBootstrap.has(p.slug),
+  );
+  const bootstrap = computeBootstrapRanges(
+    snapshot,
+    valuation,
+    odds,
+    bootstrapField,
+    new Map(rows.map((r) => [r.slug, r.rank])),
+  );
+  for (const row of rows) {
+    const range = bootstrap.ranges.get(row.slug);
+    if (range !== undefined) {
+      row.rankLo = range.lo;
+      row.rankHi = range.hi;
+      row.rankMedian = range.median;
+    }
+  }
   const live = liveSetAside(snapshot);
   const tokWatch = tokenizedWatchlist(snapshot);
   // The same audited set-asides buildBoard applied, exposed for the
@@ -3121,7 +3606,7 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
   }).length;
   let nonFinite = 0;
   for (const row of rows) {
-    for (const v of [row.implied_value_usd, row.p_launch, row.p_launch_cured, row.implied_mcap_usd, row.implied_mcap_lo_usd, row.implied_mcap_hi_usd, row.est_airdrop_pool_usd, row.farmer_yield_bps, row.net_usd_per_hr_10k, row.net_usd_per_hr_25k, row.annual_hours]) {
+    for (const v of [row.implied_value_usd, row.p_launch, row.p_launch_cured, row.implied_mcap_usd, row.implied_mcap_lo_usd, row.implied_mcap_hi_usd, row.est_airdrop_pool_usd, row.farmer_yield_bps, row.net_usd_per_hr_10k, row.net_usd_per_hr_25k, row.annual_hours, row.rankLo, row.rankHi, row.rankMedian]) {
       if (!Number.isFinite(v)) nonFinite++;
     }
   }
@@ -3144,6 +3629,7 @@ export function buildRadar(snapshot: Snapshot, snapshotSha256: string | null = n
       valuation: valuation.audit,
       odds: odds.audit,
       robustness: null,
+      bootstrap: bootstrap.report,
       integrity: {
         snapshotProtocols: snapshot.protocols.length,
         snapshotWatchlist: snapshot.watchlist.length,
@@ -3216,6 +3702,13 @@ export function boardIssue(rows: RadarRow[], snapshot: Snapshot): string | null 
     if (row.p_launch < 0.01 || row.p_launch > 0.95) return `p_launch outside [0.01, 0.95] at ${row.slug}`;
     if (row.p_launch_cured < 0.01 || row.p_launch_cured > 0.95) return `p_launch_cured outside [0.01, 0.95] at ${row.slug}`;
     if (row.implied_mcap_usd < row.implied_value_usd) return `implied mcap below implied value at ${row.slug}`;
+    if (!Number.isInteger(row.rankLo) || !Number.isInteger(row.rankHi) || !Number.isInteger(row.rankMedian)) {
+      return `bootstrap rank range is not integer ranks at ${row.slug}`;
+    }
+    if (row.rankLo < 1 || row.rankHi > rows.length || row.rankLo > row.rank || row.rank > row.rankHi) {
+      return `bootstrap rank range does not bracket the headline rank at ${row.slug}`;
+    }
+    if (row.rankMedian < row.rankLo || row.rankMedian > row.rankHi) return `bootstrap median rank outside its range at ${row.slug}`;
     if (row.farm_steps.length < 3 || row.farm_steps.length > 12) return `farm plan length out of range at ${row.slug}`;
     for (const step of row.farm_steps) {
       const len = step.trim().length;

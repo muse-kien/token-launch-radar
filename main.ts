@@ -183,6 +183,8 @@ function grouped(n: number): string {
 const top = radar.rows[0];
 const valAudit = radar.audit.valuation;
 const oddsAudit = radar.audit.odds;
+const huberAudit = valAudit.huber;
+const bootstrapAudit = radar.audit.bootstrap;
 const keptVal = valAudit.terms.filter((t) => t.kept).map((t) => t.group).join(', ') || 'intercept only';
 const keptOdds = oddsAudit.terms.filter((t) => t.kept).map((t) => t.group).join(', ') || 'intercept only';
 process.stdout.write(
@@ -196,5 +198,11 @@ process.stdout.write(
     `odds logistic on ${oddsAudit.nTrain} kept [${keptOdds}] (log-loss ${oddsAudit.test1LogLoss.toFixed(3)} / ${oddsAudit.test2LogLoss.toFixed(3)}, hazard ${oddsAudit.hazardUsed ? 'used' : 'not used'}, cure plateau ${oddsAudit.curePlateau.toFixed(3)} — sensitivity only, headline uncured)\n` +
     `token launch radar (model v4): #1 is ${top.name} at ${grouped(top.implied_value_usd)} Peer-Median Implied EV ` +
     `(P(launch) ${(top.p_launch * 100).toFixed(1)}%, peer-implied market cap ${grouped(top.implied_mcap_usd)}); ` +
-    `board.json, data.js, dashboard/ (${pageFiles.length} files), screenshots/ (${shots.length}) and dossier.json written to ${outDir}\n`,
+    `board.json, data.js, dashboard/ (${pageFiles.length} files), screenshots/ (${shots.length}) and dossier.json written to ${outDir}\n` +
+    `token launch radar (model v4): Huber size-curve ` +
+    (huberAudit === null
+      ? 'did not run'
+      : `β ${huberAudit.coefficient.toFixed(3)} (ridge ${valAudit.coefficients[0]?.coefficient.toFixed(3) ?? '—'}), held-out RMSE ${huberAudit.test1Rmse.toFixed(3)} / ${huberAudit.test2Rmse.toFixed(3)} vs ridge ${valAudit.test1Rmse.toFixed(3)} / ${valAudit.test2Rmse.toFixed(3)}`) +
+    `; peer-odds ROC-AUC ${oddsAudit.aucTest1.toFixed(3)} / ${oddsAudit.aucTest2.toFixed(3)} (Test 1 / Test 2, n = ${oddsAudit.aucN1} / ${oddsAudit.aucN2}), P(launch)-score AUC ${oddsAudit.aucHazardTest1.toFixed(3)} / ${oddsAudit.aucHazardTest2.toFixed(3)}` +
+    `; bootstrap rank ranges (${bootstrapAudit === null ? 'did not run' : `${bootstrapAudit.replicates} replicates, seed ${bootstrapAudit.seed}`}) median width ${bootstrapAudit === null ? '—' : bootstrapAudit.medianWidth.toFixed(1)} ranks, top-15 widest ${bootstrapAudit === null ? '—' : bootstrapAudit.top15MaxWidth}\n`,
 );
