@@ -1,8 +1,8 @@
 # SUBMIT-HANDOFF — Token Launch Radar v8.2 (supersedes the v8.1 handoff below)
 
-- **Code commit to submit:** `TBD` (v8.2 on top of v8.1 `8a58904` / handoff `0b8983b`). Pushed to `muse-kien/token-launch-radar`.
+- **Code commit to submit:** `2c7e939` (v8.2 on top of v8.1 `8a58904` / handoff `0b8983b`). Pushed to `muse-kien/token-launch-radar`.
 - **What changed vs v8.1 (real content, headline board unchanged):** Huber robust comparison for Target 1 (β −0.867 vs ridge −0.925; held-out RMSE 2.091 / 2.030 vs 2.091 / 2.068); peer-odds ROC-AUC 0.761 / 0.743 (propensity, Test 1 / Test 2), P(launch)-score AUC 0.607 / 0.581; bootstrap rank ranges on all 226 rows (25 replicates, seed 20261206; median span 56 ranks; 14/15 top-15 stay inside top 50). `board.json` byte-identical to v8.1; `data.js` gains the new audit fields + per-row rank ranges. Dashboard gains a "Rank range" column; screenshots are STALE (new column) and need re-capture before submit — no headless browser was available in the builder session to do it.
-- **Tests:** TBD (suite includes cross-timezone determinism; bootstrap determinism verified via byte-identical data.js). Dashboard source 65,523 / 65,536 bytes. Credential scan 0 hits.
+- **Tests:** 103/103 pass (suite includes cross-timezone determinism; bootstrap determinism verified via byte-identical data.js). Dashboard source 65,523 / 65,536 bytes. Credential scan 0 hits.
 - **New submission title (168 chars):** "Mindful Lens: Huber size-curve + peer-odds AUC + bootstrap rank ranges; regression covariates gated on two OOS tests; 40/40 watchlist ranked (2 via disclosed exemption)".
 - **Parent action:** local kit check → bundle → submit the v8.2 commit. Slot discipline: retry earliest 7/12 (the v8.1 retry on 6/12 was refused on the reputation cap — do NOT resubmit the same day), ≤1 resubmit/day, keep ≥1 slot until 13/12, deadline 14/12 10:00Z.
 
